@@ -4,5 +4,11 @@ const { contextBridge, ipcRenderer } = require('electron')
 // 不需要把 Node 的 app.getPath 暴露给页面。
 contextBridge.exposeInMainWorld('electronAPI', {
   openFile: (absPath) => ipcRenderer.invoke('file:open', absPath),
-  showItemInFolder: (absPath) => ipcRenderer.invoke('file:show', absPath)
+  showItemInFolder: (absPath) => ipcRenderer.invoke('file:show', absPath),
+  // 鼠标侧键由主进程转成导航意图；返回取消订阅函数，组件卸载时要调
+  onNavigate: (handler) => {
+    const listener = (_event, direction) => handler(direction)
+    ipcRenderer.on('app:navigate', listener)
+    return () => ipcRenderer.removeListener('app:navigate', listener)
+  }
 })

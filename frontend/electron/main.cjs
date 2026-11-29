@@ -5,6 +5,7 @@ const net = require('node:net')
 const fs = require('node:fs')
 const path = require('node:path')
 const { setupAutoUpdate } = require('./updater.cjs')
+const { wireNavigation } = require('./navigation.cjs')
 
 /**
  * 两种落地形态：
@@ -536,6 +537,9 @@ function createWindow() {
     const text = `[renderer] 页面加载失败 ${errorCode} ${errorDescription}\n`
     if (logStream) logStream.write(text)
   })
+  // 鼠标侧键（Windows 的 XButton1/2）在 Electron 里不会驱动页面历史，
+  // 只会以 app-command 的形式到主进程，网页那边完全收不到，所以必须在这里接。
+  wireNavigation(win)
   win.loadURL(apiBase)
 }
 
