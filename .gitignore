@@ -59,3 +59,6 @@ frontend/runtime/
 
 ### 桌面安装包产物（npm run dist）
 frontend/release/
+
+### 图标生成中间产物：只保留脚本与最终资源
+/tools/icon/out/

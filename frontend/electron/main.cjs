@@ -520,6 +520,8 @@ function createWindow() {
     width: 1440,
     height: 900,
     title: 'InsightLens',
+    // 打包后 exe 自带图标，但开发模式（npm run electron）没有，窗口会显示默认 Electron 图标
+    icon: path.join(__dirname, 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
