@@ -9,10 +9,13 @@ import com.gdou.agent.api.vo.FileReportVO;
 import com.gdou.agent.api.vo.SheetReportVO;
 import com.gdou.agent.meta.entity.Category;
 import com.gdou.agent.meta.entity.FileView;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -23,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * 分类报表聚合：大分类(category 表) → 小分类(file_path 里的目录层级) → 文件 → sheet。
@@ -33,6 +37,7 @@ import java.util.Set;
  * 评测造数用的 eval:// 伪路径没有真实 Excel，不进报表；只含这类文件的分类整类隐藏。
  * 上传解析后尚未归类的文件（category_id=-1）也不展示，避免出现无内容的「未分类」节点。
  */
+@Slf4j
 @Service
 public class CategoryReportServiceImpl implements CategoryReportService {
 
@@ -55,6 +60,11 @@ public class CategoryReportServiceImpl implements CategoryReportService {
                 new LambdaQueryWrapper<Category>().orderByAsc(Category::getCreatedAt));
         List<FileView> views = fileViewService.list(
                 new LambdaQueryWrapper<FileView>().orderByAsc(FileView::getCreatedAt));
+
+        // 用户在资源管理器里手工移动过文件时，磁盘位置会和表里的 file_path 分叉：
+        // 报表按旧路径拆不出子分类，问数时 read_xlsx 也会指向不存在的文件。
+        // 这里以数据库为主、磁盘为准做一次对账，把能唯一确定的路径改回来。
+        reconcileMovedFiles(views, categories);
 
         // 评测造数用 eval:// 这类伪路径登记，没有真实 Excel 可打开，也不该出现在分类界面。
         // 统计出「只有伪路径文件」的分类，整类从报表里剔除；真实空分类仍保留供展示。
@@ -148,6 +158,143 @@ public class CategoryReportServiceImpl implements CategoryReportService {
     @Override
     public String workspaceRoot() {
         return Path.of(workSpace).toAbsolutePath().normalize().toString();
+    }
+
+    /**
+     * 磁盘对账：表里记的 file_path 在磁盘上不存在时，按文件名在所属分类目录下找回。
+     *
+     * 为什么需要：file_path 同时决定两件事——报表按它拆子分类（folderSegments），
+     * DuckDB 也按它 read_xlsx 取数。用户在资源管理器里整理文件夹后，两者会和磁盘分叉，
+     * 表现为「文件夹里有文件，分类树里没有这个子分类」且问数读不到数据。
+     *
+     * 只处理能唯一确定的移动：候选必须落在本分类目录内，且筛选后只剩一个。
+     * 同名文件出现在多个子目录时宁可不改，避免把两个不同文件对调。
+     */
+    private void reconcileMovedFiles(List<FileView> views, List<Category> categories) {
+        Map<Integer, String> nameById = new HashMap<>();
+        for (Category c : categories) {
+            nameById.put(c.getId(), c.getName());
+        }
+
+        // 一个文件多个 sheet 会登记成多行，路径必须整组一起改，否则同一文件会被拆到两处
+        Map<String, List<FileView>> byFile = new LinkedHashMap<>();
+        for (FileView v : views) {
+            if (v.getCategoryId() == null || FileView.PENDING_CATEGORY_ID.equals(v.getCategoryId())) {
+                continue;
+            }
+            if (isPseudoPath(v.getFilePath())) {
+                continue;
+            }
+            String key = v.getUploadId() != null ? v.getUploadId() : "row-" + v.getId();
+            byFile.computeIfAbsent(key, k -> new ArrayList<>()).add(v);
+        }
+
+        Path root = Path.of(workSpace).toAbsolutePath().normalize();
+        Map<String, List<FileView>> broken = new LinkedHashMap<>();
+        for (Map.Entry<String, List<FileView>> entry : byFile.entrySet()) {
+            String path = entry.getValue().get(0).getFilePath();
+            if (path == null || path.isBlank()) {
+                continue;
+            }
+            if (!Files.exists(root.resolve(path))) {
+                broken.put(entry.getKey(), entry.getValue());
+            }
+        }
+        // 路径全都在磁盘上（正常情况）时直接返回，连目录遍历都不做
+        if (broken.isEmpty()) {
+            return;
+        }
+
+        Map<String, List<String>> index = indexWorkspaceFiles(root);
+        int fixed = 0;
+        for (List<FileView> group : broken.values()) {
+            String oldPath = group.get(0).getFilePath().replace('\\', '/');
+            String fileName = oldPath.substring(oldPath.lastIndexOf('/') + 1);
+            String categoryName = nameById.get(group.get(0).getCategoryId());
+            if (categoryName == null) {
+                continue;
+            }
+
+            String resolved = pickMovedPath(oldPath, categoryName, index.getOrDefault(fileName, List.of()));
+            if (resolved == null) {
+                log.warn("[report] 文件已不在记录的位置，且无法唯一确定新位置，保持原样：{}", oldPath);
+                continue;
+            }
+            group.forEach(v -> v.setFilePath(resolved));
+            try {
+                group.forEach(fileViewService::updateById);
+                fixed++;
+                log.info("[report] 已按磁盘修正文件路径：{} -> {}", oldPath, resolved);
+            } catch (Exception ex) {
+                // 写库失败不影响本次报表：内存里的路径已经改了，至少这次能正常展示
+                log.warn("[report] 修正文件路径写库失败：{}", oldPath, ex);
+            }
+        }
+        if (fixed > 0) {
+            log.info("[report] 本次共修正 {} 个文件的路径", fixed);
+        }
+    }
+
+    /** 一次遍历建立「文件名 → 相对路径列表」索引，避免每个失效文件各扫一遍目录树 */
+    private Map<String, List<String>> indexWorkspaceFiles(Path root) {
+        Map<String, List<String>> index = new HashMap<>();
+        if (!Files.isDirectory(root)) {
+            return index;
+        }
+        try (Stream<Path> walk = Files.walk(root)) {
+            walk.filter(Files::isRegularFile)
+                    .map(p -> root.relativize(p).toString().replace('\\', '/'))
+                    .filter(CategoryReportServiceImpl::isDataFile)
+                    .forEach(p -> index.computeIfAbsent(
+                            p.substring(p.lastIndexOf('/') + 1), k -> new ArrayList<>()).add(p));
+        } catch (IOException ex) {
+            log.warn("[report] 遍历数据目录失败，本次跳过路径对账：{}", ex.getMessage());
+        }
+        return index;
+    }
+
+    private static boolean isDataFile(String relativePath) {
+        String lower = relativePath.toLowerCase();
+        return lower.endsWith(".xlsx") || lower.endsWith(".xls")
+                || lower.endsWith(".xlsm") || lower.endsWith(".csv");
+    }
+
+    /**
+     * 在候选里挑唯一合理的新路径：必须在分类目录下；多个候选时取与旧路径公共前缀最长的，
+     * 并列则放弃（返回 null），交给调用方保留原样。
+     */
+    private String pickMovedPath(String oldPath, String categoryName, List<String> candidates) {
+        String prefix = categoryName + "/";
+        List<String> scoped = candidates.stream().filter(c -> c.startsWith(prefix)).toList();
+        if (scoped.isEmpty()) {
+            return null;
+        }
+        if (scoped.size() == 1) {
+            return scoped.get(0);
+        }
+        String best = null;
+        int bestScore = -1;
+        boolean tie = false;
+        for (String candidate : scoped) {
+            int score = commonPrefixLength(oldPath, candidate);
+            if (score > bestScore) {
+                bestScore = score;
+                best = candidate;
+                tie = false;
+            } else if (score == bestScore) {
+                tie = true;
+            }
+        }
+        return tie ? null : best;
+    }
+
+    private int commonPrefixLength(String a, String b) {
+        int limit = Math.min(a.length(), b.length());
+        int i = 0;
+        while (i < limit && a.charAt(i) == b.charAt(i)) {
+            i++;
+        }
+        return i;
     }
 
     /**
