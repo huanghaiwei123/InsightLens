@@ -58,7 +58,8 @@ frontend/.vite/
 frontend/runtime/
 
 ### 桌面安装包产物（npm run dist）
-frontend/release/
+### 用通配是因为沙箱环境禁止批量删除旧产物目录，只能换目录重打（release-v014 之类）
+frontend/release*/
 
 ### 图标生成中间产物：只保留脚本与最终资源
 /tools/icon/out/
