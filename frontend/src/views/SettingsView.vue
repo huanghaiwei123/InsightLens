@@ -6,6 +6,7 @@ const toast = inject('toast')
 const root = ref('')
 const showTrace = ref(localStorage.getItem('showTrace') !== '0')
 const lessMotion = ref(localStorage.getItem('lessMotion') === '1')
+const particles = ref(localStorage.getItem('particles') !== '0')
 
 // 模型配置：一次拿全两家，切主模型 / 改 Key 都返回同一份结构，前端直接覆盖。
 const llm = ref(null)
@@ -23,6 +24,7 @@ const activeLabel = computed(() => {
 
 function applyMotion() {
   document.body.classList.toggle('less-motion', lessMotion.value)
+  document.body.classList.toggle('no-particles', !particles.value)
 }
 watch(showTrace, (v) => {
   localStorage.setItem('showTrace', v ? '1' : '0')
@@ -33,6 +35,12 @@ watch(lessMotion, (v) => {
   localStorage.setItem('lessMotion', v ? '1' : '0')
   applyMotion()
   toast(v ? '已缩短动画' : '已恢复动画')
+})
+// 概览页的三维粒子场是唯一持续占用 GPU 的装饰，给用户一个彻底关掉的开关
+watch(particles, (v) => {
+  localStorage.setItem('particles', v ? '1' : '0')
+  applyMotion()
+  toast(v ? '已开启背景粒子' : '已关闭背景粒子')
 })
 
 function loadLlm() {
@@ -98,6 +106,10 @@ onMounted(() => {
         <div class="set-row">
           <div><b>缩短动画</b><div class="desc">减少页面过渡效果，适合低性能设备。</div></div>
           <button class="switch" :class="{ on: lessMotion }" @click="lessMotion = !lessMotion"></button>
+        </div>
+        <div class="set-row">
+          <div><b>背景粒子</b><div class="desc">概览页的三维粒子装饰；关闭后不再占用显卡。</div></div>
+          <button class="switch" :class="{ on: particles }" @click="particles = !particles"></button>
         </div>
       </div>
       <div class="card sp-4">

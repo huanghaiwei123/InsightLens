@@ -1,6 +1,7 @@
 <script setup>
 import { inject, ref, onMounted } from 'vue'
 import { fetchReport } from '@/api'
+import ParticleField from '@/components/ParticleField.vue'
 
 const toast = inject('toast')
 const report = ref([])
@@ -32,10 +33,20 @@ const steps = [
 
 <template>
   <div class="wrap">
-    <div class="page-head">
-      <div class="kicker">Overview</div>
-      <h1>把表格变成答案</h1>
-      <p>不用懂数据库，也不用写查询。上传你的 Excel，像聊天一样提问，InsightLens 会基于真实数据给出可追溯的回答。</p>
+    <div class="hero">
+      <div class="hero-copy">
+        <div class="kicker">Overview</div>
+        <h1>把表格变成答案</h1>
+        <p>不用懂数据库，也不用写查询。上传你的 Excel，像聊天一样提问，InsightLens 会基于真实数据给出可追溯的回答。</p>
+        <div class="hero-tags">
+          <span class="tag terra">自然语言问数</span>
+          <span class="tag sage">只读查询</span>
+          <span class="tag gold">结果可追溯</span>
+        </div>
+      </div>
+      <div class="hero-visual" aria-hidden="true">
+        <ParticleField />
+      </div>
     </div>
 
     <div class="grid">

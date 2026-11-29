@@ -90,6 +90,20 @@ a { color: inherit; text-decoration: none; }
 .page-head p { margin: 0; color: var(--ink-2); font-size: 14px; line-height: 1.7; max-width: 720px; }
 .kicker { font-size: 11px; font-weight: 800; letter-spacing: .14em; color: var(--terra); text-transform: uppercase; }
 
+/* 概览页 hero：左侧文案 + 右侧立体粒子场 */
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr);
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 26px;
+  min-height: 330px;
+}
+.hero-copy h1 { font-size: 36px; margin: 10px 0 10px; letter-spacing: -.035em; line-height: 1.18; }
+.hero-copy p { margin: 0; color: var(--ink-2); font-size: 14px; line-height: 1.75; max-width: 500px; }
+.hero-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.hero-visual { position: relative; height: 330px; }
+
 .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 18px; }
 .sp-3 { grid-column: span 3; }
 .sp-4 { grid-column: span 4; }
@@ -265,4 +279,11 @@ a { color: inherit; text-decoration: none; }
   .tabs { order: 3; width: 100%; margin-left: 0; }
   .crumb-count { margin-left: 0; width: 100%; }
   .card-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  /* 小窗/窄屏不做装饰渲染：既省电，也避免与文案抢空间 */
+  .hero { grid-template-columns: 1fr; min-height: 0; }
+  .hero-visual { display: none; }
+  .hero-copy h1 { font-size: 30px; }
 }
+
+/* 设置页「背景粒子」关闭时，粒子场整体不渲染 */
+.no-particles .particle-field { display: none; }
