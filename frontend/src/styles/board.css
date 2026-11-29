@@ -66,6 +66,21 @@
   font-size: 9px; font-weight: 500; letter-spacing: .12em;
   text-transform: uppercase; color: var(--t3);
 }
+/* 顶栏返回：鼠标侧键、Alt+← 与这个按钮走同一条逻辑（见 App.vue 的 goBack） */
+.kb-back {
+  flex: 0 0 auto;
+  width: 28px; height: 28px;
+  display: grid; place-items: center;
+  margin-left: -10px; margin-right: -12px;
+  border: 1px solid var(--line); border-radius: 9px;
+  background: transparent; color: var(--t2);
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease, border-color .16s ease;
+}
+.kb-back:hover:not(:disabled) {
+  background: var(--soft); color: var(--accent); border-color: transparent;
+}
+.kb-back:disabled { opacity: .34; cursor: default; }
 .kb-nav {
   display: flex; align-items: center; gap: 4px;
   flex: 1 1 auto; min-width: 0;
