@@ -1,19 +1,24 @@
 <script setup>
-import { ref, computed, onMounted, inject } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, inject } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchConfig, fetchReport, downloadExcel, openLocalExcel } from '@/api'
 import Icon from '@/components/Icon.vue'
 import FilterPanel from '@/components/FilterPanel.vue'
+import ParticleField from '@/components/ParticleField.vue'
 
 /**
  * 数据报表 / 知识图谱仪表板（全屏悬浮画布）
  * - 分类完全来自后端 /personal/report/categories：大分类 = category.name（中文），
  *   小分类 = file_path 的目录层级；前端不预设任何业务分类，任何数据上传后都能显示。
- * - 画布支持按住空白处拖动（pan）与滚轮缩放（zoom），像 dashboard 一样浏览。
+ * - 画布支持按住空白处拖动（pan）与滚轮缩放（zoom），像 dashboard 一样浏览；
+ *   卡片自己也能拖——空白拖平移、卡片拖摆位，两种拖动互不干扰。
  * - 层级钻取：根层只显示一级分类；点进某个分类后，只显示它的子分类与直属文件；
  *   面包屑可回到任意层级。分类与文件不再拍平混在同一层。
  */
 const toast = inject('toast', () => {})
+// 分类钻取不走路由，所以要接进顶栏/鼠标侧键的回退链：在子层级里先退一层
+const registerBack = inject('registerBack', null)
+let offBack = null
 const router = useRouter()
 const loading = ref(true)
 const workspaceRoot = ref('')
@@ -21,10 +26,21 @@ const tree = ref([])
 const selected = ref(new Set())
 
 /* 画布视口 */
+const canvasRef = ref(null)
 const zoom = ref(1)
 const pan = ref({ x: 0, y: 0 })
 const dragging = ref(false)
 const dragOrigin = ref({ x: 0, y: 0, px: 0, py: 0 })
+
+/* 卡片拖动：位置覆盖表 + 当前拖拽状态 */
+const posOverrides = ref(new Map())
+const cardDrag = ref(null)
+/** 拖过的卡片记住层级，保证它压在最上面，不会被后来的卡片盖住 */
+const zOrder = ref(new Map())
+let zTop = 0
+/** 拖完会紧跟一次 click，用它吞掉「拖完顺手进入分类」的误触 */
+const suppressClick = ref(false)
+const DRAG_THRESHOLD = 4
 
 /* 当前钻取路径：[{ id, name, node }]，空数组 = 根 */
 const path = ref([])
@@ -138,6 +154,15 @@ const currentFiles = computed(() => {
 })
 
 onMounted(() => {
+  // 兜底：指针在画布外抬起时也要结束拖拽，否则卡片会粘在指针上
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerUp)
+  // 在子分类里按回退 → 退回上一层；已经在根层 → 返回 false 交给路由回退
+  offBack = registerBack?.(() => {
+    if (!path.value.length) return false
+    goToDepth(path.value.length - 1)
+    return true
+  })
   Promise.all([fetchReport().catch(() => []), fetchConfig().catch(() => null)])
     .then(([data, config]) => {
       workspaceRoot.value = config?.workspaceRoot || ''
@@ -147,9 +172,17 @@ onMounted(() => {
     .catch(() => { tree.value = []; loading.value = false })
 })
 
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', onPointerUp)
+  offBack?.()
+})
+
 /* ---------- 层级导航 ---------- */
 function resetView() { pan.value = { x: 0, y: 0 }; zoom.value = 1 }
 function enterCategory(n) {
+  // 刚拖完卡片会立刻触发一次 click，这里吞掉，避免「摆个位置就被带进下一层」
+  if (suppressClick.value) return
   // 入参是画布视图节点（只有 raw / label），钻取路径必须存后端的原始树节点，
   // 否则下一层拿不到 children 与 files，进来就是空画布。
   const raw = n.raw || n
@@ -176,17 +209,126 @@ function onPointerDown(e) {
   try { e.currentTarget.setPointerCapture(e.pointerId) } catch (_) { /* 老浏览器忽略 */ }
 }
 function onPointerMove(e) {
+  // 卡片拖拽优先：它已经在自己的 pointerdown 里 stopPropagation，画布平移不会同时开始
+  if (cardDrag.value) { moveCard(e); return }
   if (!dragging.value) return
   pan.value = {
     x: dragOrigin.value.px + (e.clientX - dragOrigin.value.x),
     y: dragOrigin.value.py + (e.clientY - dragOrigin.value.y)
   }
 }
-function onPointerUp() { dragging.value = false }
+function onPointerUp() {
+  dragging.value = false
+  endCardDrag()
+}
 function zoomBy(delta) {
   zoom.value = Math.min(1.8, Math.max(0.5, Math.round((zoom.value + delta) * 10) / 10))
 }
 function onWheel(e) { zoomBy(e.deltaY < 0 ? 0.1 : -0.1) }
+
+/* ---------- 卡片拖动 ---------- */
+function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)) }
+
+/**
+ * 屏幕位移换算成画布虚拟坐标。
+ * 画布世界被 scale(zoom) 缩放过，所以先除以 zoom；再用「虚拟宽 / 实际宽」换算。
+ */
+function onCardDown(e, n) {
+  if (e.button !== 0) return
+  if (e.target.closest('button')) return // 「进入对话」「打开」这类按钮不参与拖动
+  const rect = canvasRef.value && canvasRef.value.getBoundingClientRect()
+  if (!rect) return
+  cardDrag.value = {
+    id: n.id,
+    pointerId: e.pointerId,
+    sx: e.clientX,
+    sy: e.clientY,
+    bx: n.x,
+    by: n.y,
+    kx: VW / rect.width / zoom.value,
+    ky: VH / rect.height / zoom.value,
+    moved: false,
+    vx: 0,
+    vy: 0,
+    lx: e.clientX,
+    ly: e.clientY,
+    el: e.currentTarget
+  }
+  try { e.currentTarget.setPointerCapture(e.pointerId) } catch (_) { /* 忽略 */ }
+  e.stopPropagation()
+}
+
+function moveCard(e) {
+  const d = cardDrag.value
+  if (!d || e.pointerId !== d.pointerId) return
+  const dx = e.clientX - d.sx
+  const dy = e.clientY - d.sy
+  if (!d.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
+  d.moved = true
+
+  // 允许略微超出画布，但要给控制条留出上边距，否则卡片会被顶栏压住拖不出来
+  const nx = clamp(d.bx + dx * d.kx, -24, VW - NODE_W + 24)
+  const ny = clamp(d.by + dy * d.ky, 132, VH - NODE_H + 24)
+  posOverrides.value.set(d.id, { x: nx, y: ny })
+
+  // 速度决定倾斜角度：甩得快卡片跟着转，松手回正
+  const vx = e.clientX - d.lx
+  const vy = e.clientY - d.ly
+  d.lx = e.clientX
+  d.ly = e.clientY
+  d.vx = d.vx * 0.6 + vx * 0.4
+  d.vy = d.vy * 0.6 + vy * 0.4
+  if (d.el) {
+    d.el.style.setProperty('--ry', clamp(d.vx * 1.1, -16, 16).toFixed(1) + 'deg')
+    d.el.style.setProperty('--rx', clamp(-d.vy * 0.8, -13, 13).toFixed(1) + 'deg')
+    d.el.style.setProperty('--sc', '1.05')
+  }
+}
+
+function endCardDrag() {
+  const d = cardDrag.value
+  if (!d) return
+  cardDrag.value = null
+  if (d.el) {
+    d.el.style.removeProperty('--ry')
+    d.el.style.removeProperty('--rx')
+    d.el.style.removeProperty('--sc')
+    // 显式释放：指针在卡片外抬起时，浏览器不一定自动解绑，
+    // 残留的捕获会让后续点击一直落在旧卡片上。
+    try { d.el.releasePointerCapture(d.pointerId) } catch (_) { /* 未捕获过，忽略 */ }
+  }
+  if (d.moved) {
+    // 松手后留在这张卡片上，之后拖别的卡片再往上叠
+    zOrder.value.set(d.id, ++zTop)
+    suppressClick.value = true
+    // click 在 pointerup 之后同步派发，下一轮事件循环再放开
+    setTimeout(() => { suppressClick.value = false }, 0)
+  }
+}
+
+/** 悬停时的 3D 倾斜：直接写 CSS 变量，不触发整棵节点树重渲染 */
+function onCardHover(e, n) {
+  if (cardDrag.value) return
+  const el = e.currentTarget
+  const r = el.getBoundingClientRect()
+  const px = (e.clientX - r.left) / r.width - 0.5
+  const py = (e.clientY - r.top) / r.height - 0.5
+  el.style.setProperty('--ry', (px * 22).toFixed(1) + 'deg')
+  el.style.setProperty('--rx', (-py * 16).toFixed(1) + 'deg')
+}
+function onCardLeave(e) {
+  if (cardDrag.value) return
+  e.currentTarget.style.removeProperty('--ry')
+  e.currentTarget.style.removeProperty('--rx')
+}
+
+/** 把用户拖过的卡片放回自动布局 */
+function resetLayout() {
+  posOverrides.value.clear()
+  zOrder.value.clear()
+  zTop = 0
+  toast('已按自动布局重新排列')
+}
 
 /* ---------- 画布节点布局 ---------- */
 const VW = 1200
@@ -208,13 +350,15 @@ function hashString(s) {
 }
 function scatter(items, salt) {
   const placed = []
-  return items.map((n) => {
+  const BAND_TOP = 150          // 给悬浮控制条让位
+  const BAND_BOTTOM = VH - NODE_H - 30
+  const list = items.map((n) => {
     // 每次换一个种子重掷，最多 60 次；取第一个不撞的位置，撞太多则用最后候选
     let best = null
     for (let attempt = 0; attempt < 60; attempt++) {
       const r = hashString(`${salt}|${n.id}|${attempt}`)
       const x = 60 + (r % 1000) / 1000 * (VW - NODE_W - 120)
-      const y = 210 + ((r >>> 10) % 1000) / 1000 * (VH - NODE_H - 250)
+      const y = BAND_TOP + ((r >>> 10) % 1000) / 1000 * (BAND_BOTTOM - BAND_TOP)
       const overlaps = placed.some((p) =>
         Math.abs(p.x - x) < NODE_W + 24 && Math.abs(p.y - y) < NODE_H + 16)
       best = { x, y }
@@ -223,6 +367,21 @@ function scatter(items, salt) {
     placed.push(best)
     return { ...n, x: best.x, y: best.y }
   })
+  if (!list.length) return list
+
+  // 摆完整体居中：卡片少的时候不至于全挤在下半屏，上半个画布空一片
+  const minX = Math.min(...list.map((p) => p.x))
+  const maxX = Math.max(...list.map((p) => p.x)) + NODE_W
+  const minY = Math.min(...list.map((p) => p.y))
+  const maxY = Math.max(...list.map((p) => p.y)) + NODE_H
+  const dx = VW / 2 - (minX + maxX) / 2
+  const dy = (BAND_TOP + BAND_BOTTOM + NODE_H) / 2 - (minY + maxY) / 2
+
+  return list.map((n) => ({
+    ...n,
+    x: clamp(n.x + dx, 24, VW - NODE_W - 24),
+    y: clamp(n.y + dy, BAND_TOP, BAND_BOTTOM)
+  }))
 }
 
 /* 分类卡片的副标题：子分类与直属文件可能同时存在，数量分开说清，避免「进入后空」的预期错位 */
@@ -243,8 +402,7 @@ const allNodes = computed(() => {
     label: n.name,
     desc: describeNode(n),
     level: (n.children || []).length ? 'moderate' : 'simple',
-    dot: dot((i % 7) + 1),
-    delay: -(i * 1.1)
+    dot: dot((i % 7) + 1)
   }))
   const files = currentFiles.value.map((f, i) => {
     const sheets = f.sheets || []
@@ -256,12 +414,16 @@ const allNodes = computed(() => {
       title: f.origName || '未命名文件',
       tags: [`${sheets.length} 张表`, `${fmtRows(rows)} 行`, fmtTime(f.createdAt)].filter(Boolean),
       tableCount: sheets.length,
-      time: fmtTime(f.createdAt),
-      delay: -(i * 0.9 + 0.4)
+      time: fmtTime(f.createdAt)
     }
   })
   // 两类节点一起散落，避免分类卡和文件卡互相压住
-  return scatter([...cats, ...files], path.value.map((p) => p.id).join('/'))
+  const laid = scatter([...cats, ...files], path.value.map((p) => p.id).join('/'))
+  // 用户拖过的卡片沿用他放的位置；没拖过的用自动布局
+  return laid.map((n) => {
+    const o = posOverrides.value.get(n.id)
+    return o ? { ...n, x: o.x, y: o.y } : n
+  })
 })
 const categoryNodes = computed(() => allNodes.value.filter((n) => n.kind === 'category'))
 const fileNodes = computed(() => allNodes.value.filter((n) => n.kind === 'file'))
@@ -292,10 +454,14 @@ const edges = computed(() => {
 })
 
 function nodeStyle(n) {
+  const grabbing = cardDrag.value && cardDrag.value.id === n.id
   return {
     left: (n.x / VW * 100) + '%',
     top: (n.y / VH * 100) + '%',
-    '--float-delay': n.delay + 's'
+    // 拖动中的卡片永远在最上层；其余按拖动先后叠放
+    zIndex: grabbing ? 999 : (zOrder.value.get(n.id) || 0),
+    // 晶体卡片的外发光取自节点自己的分类色
+    '--crystal': n.dot || 'rgba(183, 95, 49, .55)'
   }
 }
 
@@ -321,13 +487,16 @@ function chatWithCategory(n) {
 
 <template>
   <div class="kb-scope kb-page kb-graph-page">
-    <div class="kb-canvas"
+    <div ref="canvasRef"
+         class="kb-canvas"
          :class="{ dragging }"
          @pointerdown="onPointerDown"
          @pointermove="onPointerMove"
          @pointerup="onPointerUp"
          @pointercancel="onPointerUp"
          @wheel.prevent="onWheel">
+      <!-- 画布背景：同一个三维粒子场，半径放大、整体压淡，作为晶体的「悬浮空间」 -->
+      <ParticleField class="kb-canvas-fx" :count="150" :radius="0.58" :dim="0.45" :links="2" />
       <!-- 悬浮控制条 -->
       <div class="kb-graph-bar">
         <div class="kb-graph-bar-row">
@@ -349,7 +518,7 @@ function chatWithCategory(n) {
           <span class="kb-count">{{ scopeLabel }}</span>
         </div>
         <div class="kb-bar-bottom">
-          <span class="kb-drag-hint">按住空白处拖动 · 滚轮缩放 · 点分类进入</span>
+          <span class="kb-drag-hint">拖卡片摆位 · 按住空白拖动画布 · 滚轮缩放 · 点分类进入</span>
         </div>
       </div>
 
@@ -372,8 +541,13 @@ function chatWithCategory(n) {
         <template v-else>
           <!-- 子分类节点：名称来自后端；点卡片进入下一层 -->
           <article v-for="n in categoryNodes" :key="n.id"
-                   class="kb-node kb-layer"
-                   :style="nodeStyle(n)" @click="enterCategory(n)">
+                   class="kb-node kb-layer kb-crystal"
+                   :class="{ 'is-dragging': cardDrag && cardDrag.id === n.id }"
+                   :style="nodeStyle(n)"
+                   @pointerdown="onCardDown($event, n)"
+                   @pointermove="onCardHover($event, n)"
+                   @pointerleave="onCardLeave"
+                   @click="enterCategory(n)">
             <span class="kb-layer-stripe" :style="{ background: n.dot }"></span>
             <span class="kb-layer-top">
               <span class="kb-node-eyebrow">Layer</span>
@@ -391,8 +565,12 @@ function chatWithCategory(n) {
           </article>
 
           <!-- 当前分类直属文件 -->
-          <article v-for="n in fileNodes" :key="n.id" class="kb-node kb-fnode"
-                   :style="nodeStyle(n)">
+          <article v-for="n in fileNodes" :key="n.id" class="kb-node kb-fnode kb-crystal"
+                   :class="{ 'is-dragging': cardDrag && cardDrag.id === n.id }"
+                   :style="nodeStyle(n)"
+                   @pointerdown="onCardDown($event, n)"
+                   @pointermove="onCardHover($event, n)"
+                   @pointerleave="onCardLeave">
             <span class="kb-port kb-port-l"></span>
             <div class="kb-fcard-top">
               <span class="kb-fcard-ico"><Icon name="file" :size="16" /></span>
@@ -418,6 +596,7 @@ function chatWithCategory(n) {
         <span>{{ Math.round(zoom * 100) }}%</span>
         <button type="button" aria-label="放大" @click="zoomBy(0.1)">+</button>
         <button type="button" class="fit" @click="resetView">适配</button>
+        <button type="button" class="fit" @click="resetLayout">重排</button>
       </div>
 
       <div class="kb-minimap" aria-hidden="true">
