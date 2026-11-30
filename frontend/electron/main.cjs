@@ -51,6 +51,8 @@ let splash = null
 let backendExit = null
 // open-websearch 是否预热成功：决定要不要给后端打开 MCP 开关
 let mcpWarmed = false
+// 更新模块句柄：窗口建好后才有值，设置页的「检查更新」通过它转发
+let updateApi = null
 // 启动看门狗：不再用「固定总时长」判超时——这台机器冷启动实测过 3 分钟以上
 // （Electron 自身 80s + JVM 引导 50s + Spring 上下文 130s），任何固定上限都会误判。
 // 改成「日志还在长就继续等」，只有进程退出或连续 IDLE 秒没有任何输出才判定失败。
@@ -588,6 +590,27 @@ ipcMain.handle('shell:openExternal', async (_event, requested) => {
   return ''
 })
 
+/**
+ * 设置页的版本信息与「检查更新」。
+ * updateApi 在窗口建好之后才赋值，所以这里只转发、取值放在调用时。
+ */
+ipcMain.handle('app:info', () => ({
+  version: app.getVersion(),
+  packaged: app.isPackaged,
+  updateDisabled: updateApi ? updateApi.disabled : ''
+}))
+
+ipcMain.handle('update:check', async () => {
+  if (!updateApi) {
+    return {
+      status: 'disabled',
+      current: app.getVersion(),
+      message: '更新模块还没就绪（通常是应用刚启动），稍后重试'
+    }
+  }
+  return updateApi.check()
+})
+
 function stopBackend() {
   if (backend && !backend.killed) {
     // 必须杀进程树：java 下面还挂着 open-websearch 的 node 子进程（MCP stdio）。
@@ -624,7 +647,7 @@ app.whenReady().then(async () => {
     closeSplash()
     createWindow()
     // 更新检查放在窗口可见之后，且内部还有延迟：启动路径上不能有网络等待
-    setupAutoUpdate({ log: appLog, beforeInstall: stopBackend })
+    updateApi = setupAutoUpdate({ log: appLog, beforeInstall: stopBackend })
   } catch (err) {
     closeSplash()
     dialog.showErrorBox('InsightLens 启动失败', err.message)
