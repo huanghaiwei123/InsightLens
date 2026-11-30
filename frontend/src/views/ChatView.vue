@@ -1,8 +1,9 @@
 <script setup>
-import { ref, computed, inject, nextTick, watch } from 'vue'
+import { ref, computed, inject, nextTick, watch, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchHistory } from '@/api'
 import { runtimeFor, bindSession, sendMessage, stopStream, resetRuntime } from '@/store/chatRuntime'
+import Icon from '@/components/Icon.vue'
 
 const toast = inject('toast')
 const route = useRoute()
@@ -20,6 +21,61 @@ const runtime = computed(() => runtimeFor(categoryId.value))
 const input = ref('')
 const historyLoading = ref(false)
 const listEl = ref(null)
+
+/** 刚复制过的那条消息下标，1.4 秒后复位；只影响图标，不进对话数据 */
+const copiedIndex = ref(-1)
+let copiedTimer = null
+
+onBeforeUnmount(() => { if (copiedTimer) clearTimeout(copiedTimer) })
+
+/** 时间只显示到分钟：消息行里再精确没有意义，反而占地方 */
+function fmtClock(t) {
+  if (!t) return ''
+  // 历史是后端给的 "2026-11-30T17:29:12"，本轮是 Date.now() 的数字，两种都吃
+  const d = t instanceof Date ? t : new Date(typeof t === 'string' ? t.replace(' ', 'T') : t)
+  if (Number.isNaN(d.getTime())) return ''
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+}
+
+/**
+ * 复制一条消息。
+ * 取气泡渲染后的文本而不是消息原文：回答是 markdown，原文带 ** 和 ``` 围栏，
+ * 粘到文档或聊天框里就是一堆记号；这里要的是用户看到的那一段。
+ * 万一气泡还没渲染出来，退回消息原文。
+ */
+async function copyMessage(m, i, ev) {
+  if (!m.text) return
+  const msgEl = ev && ev.currentTarget ? ev.currentTarget.closest('.msg') : null
+  const bubble = msgEl ? msgEl.querySelector('.bubble') : null
+  const text = (bubble && bubble.innerText.trim()) || m.text
+  let ok = false
+  try {
+    await navigator.clipboard.writeText(text)
+    ok = true
+  } catch (e) {
+    ok = legacyCopy(text)
+  }
+  if (!ok) {
+    toast('复制失败，请手动选中文字')
+    return
+  }
+  copiedIndex.value = i
+  if (copiedTimer) clearTimeout(copiedTimer)
+  copiedTimer = setTimeout(() => { copiedIndex.value = -1 }, 1400)
+}
+
+function legacyCopy(text) {
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.setAttribute('readonly', '')
+  ta.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0'
+  document.body.appendChild(ta)
+  ta.select()
+  let ok = false
+  try { ok = document.execCommand('copy') } catch (e) { ok = false }
+  document.body.removeChild(ta)
+  return ok
+}
 
 /**
  * 首次进入（或换到另一个分类）时按需拉历史。
@@ -45,7 +101,8 @@ async function ensureHistory() {
     rt.messages = rows.map((r) => ({
       role: r.role === 'user' ? 'user' : 'bot',
       text: r.text || '',
-      trace: []
+      trace: [],
+      at: r.createdAt || null
     }))
     rt.loaded = true
     scrollBottom()
@@ -115,9 +172,22 @@ watch(
           </div>
           <div v-for="(m, i) in runtime.messages" :key="i" class="msg" :class="m.role">
             <div class="avatar">{{ m.role === 'user' ? '我' : '◈' }}</div>
-            <div>
+            <div class="msg-body">
               <div class="bubble">{{ m.text || (runtime.streaming && m.role === 'bot' ? '正在思考…' : '') }}</div>
               <div v-if="m.trace.length" class="trace-line">经过：{{ m.trace.join(' → ') }}</div>
+              <!-- 还没出正文（正在思考）时不占位，出了正文才给时间与复制 -->
+              <div v-if="m.text" class="msg-meta">
+                <span v-if="fmtClock(m.at)" class="msg-time">{{ fmtClock(m.at) }}</span>
+                <button
+                  type="button" class="msg-copy"
+                  :class="{ copied: copiedIndex === i }"
+                  :title="copiedIndex === i ? '已复制' : '复制这条消息'"
+                  :aria-label="copiedIndex === i ? '已复制' : '复制这条消息'"
+                  @click="copyMessage(m, i, $event)"
+                >
+                  <Icon :name="copiedIndex === i ? 'check' : 'copy'" :size="13" />
+                </button>
+              </div>
             </div>
           </div>
         </div>

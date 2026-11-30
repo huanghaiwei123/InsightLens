@@ -117,7 +117,11 @@ public class PersonalController {
                         .eq(com.gdou.agent.meta.entity.Message::getSessionId, sessionId)
                         .orderByAsc(com.gdou.agent.meta.entity.Message::getCreatedAt));
         List<MessageVO> data = rows.stream()
-                .map(row -> MessageVO.builder().role(row.getRole()).text(row.getContent()).build())
+                .map(row -> MessageVO.builder()
+                        .role(row.getRole())
+                        .text(row.getContent())
+                        .createdAt(row.getCreatedAt())
+                        .build())
                 .toList();
         return Result.success(CodeConstant.CALL_SUCCESS, MsgConstant.CALL_SUCCESS, data);
     }

@@ -13,6 +13,7 @@
     "runtime": "node scripts/prepare-runtime.mjs",
     "jre": "node scripts/prepare-jre.mjs",
     "test:chat": "electron scripts/tests/chat-stream-navigation.cjs",
+    "test:copy": "electron scripts/tests/chat-copy.cjs",
     "preelectron": "node scripts/prepare-runtime.mjs",
     "electron": "electron .",
     "predist": "node scripts/prepare-jre.mjs && node scripts/prepare-runtime.mjs && vite build",

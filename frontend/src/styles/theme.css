@@ -147,12 +147,30 @@ a { color: inherit; text-decoration: none; }
 .msg-list { display: flex; flex-direction: column; gap: 16px; min-height: 300px; max-height: 56vh; overflow: auto; padding: 6px 4px; }
 .msg { display: flex; gap: 12px; max-width: 86%; }
 .msg.user { flex-direction: row-reverse; align-self: flex-end; }
+/* 长串英文/SQL 不能把气泡撑出容器：flex 子项默认 min-width:auto */
+.msg-body { min-width: 0; }
 .avatar { width: 34px; height: 34px; border-radius: 12px; flex: 0 0 auto; display: grid; place-items: center; font-size: 14px; }
 .msg.bot .avatar { background: var(--terra-soft); color: var(--terra-deep); }
 .msg.user .avatar { background: var(--ink); color: #fff; }
 .bubble { background: rgba(255,255,255,.8); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 14px 18px; line-height: 1.75; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
 .msg.user .bubble { background: var(--ink); color: #f8f5ee; border-color: transparent; }
 .trace-line { font-size: 11px; color: var(--ink-3); margin-top: 8px; }
+/* 气泡下方一行小字：时间 + 复制。默认压淡，指到这条消息上再提亮 */
+.msg-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 0 3px; font-size: 11px; color: var(--ink-3); }
+.msg.user .msg-meta { justify-content: flex-end; }
+.msg-time { font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.msg-copy {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; border: 0; border-radius: 7px;
+  background: transparent; color: var(--ink-3); cursor: pointer;
+  opacity: .6;
+  transition: opacity .16s ease, background .16s ease, color .16s ease;
+}
+.msg:hover .msg-copy { opacity: 1; }
+.msg-copy:not(:disabled):hover { background: rgba(44,39,35,.07); color: var(--ink); }
+/* 复制完成的勾要压过 hover 的墨色：光标本来就还停在这个按钮上 */
+.msg-copy.copied, .msg-copy.copied:not(:disabled):hover { color: var(--sage); opacity: 1; }
+.msg-copy:disabled { opacity: .25; cursor: default; }
 .composer { display: flex; gap: 10px; align-items: flex-end; margin-top: 8px; }
 .composer textarea {
   flex: 1; resize: none; min-height: 52px; max-height: 160px;

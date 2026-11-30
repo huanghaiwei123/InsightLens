@@ -71,8 +71,10 @@ export function bindSession(rt, categoryId) {
  */
 export async function sendMessage(rt, categoryId, text, { onToast } = {}) {
   if (rt.streaming) return false
-  rt.messages.push({ role: 'user', text, trace: [] })
-  rt.messages.push({ role: 'bot', text: '', trace: [] })
+  // 一轮问答共用同一个时间戳：气泡下面显示的是「这轮什么时候问的」
+  const at = Date.now()
+  rt.messages.push({ role: 'user', text, trace: [], at })
+  rt.messages.push({ role: 'bot', text: '', trace: [], at })
   // 取回响应式代理：直接改 push 进去的原始对象不会触发重渲染
   const botMsg = rt.messages[rt.messages.length - 1]
   rt.streaming = true
