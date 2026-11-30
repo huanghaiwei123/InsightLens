@@ -9,6 +9,21 @@ spring:
   config:
     import: file:${insightlens.home:.}/application-local.yaml
 
+  # 静态资源默认一个 Cache-Control 都不发，Chromium 就会按 Last-Modified 做启发式缓存。
+  # 后果：升级安装后窗口里还是旧界面 —— 带哈希的 chunk 换了名字，但入口 index.html
+  # 是缓存里那份，它引用的老 chunk 也还在缓存里，于是整页跑的是上一版代码。
+  # （实测过：userData/Cache 里同时存着三份历史入口包。）
+  #
+  # 为什么用 no-store 而不是 no-cache：no-cache 只是「用之前回源校验」，
+  # 而打包出来的资源 Last-Modified 恒为 1980-02-01（jar 内时间戳被规范化），
+  # 校验必然 304 Not Modified —— 内容换了也照样拿旧的，等于没修。
+  # no-store 直接禁止落盘，每次都整份拿新的；本地回环，开销可忽略。
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          no-store: true
+
   # 首次启动（尤其 Electron 全新 userData）自动建表：InsightLens.sql 全部是
   # CREATE ... IF NOT EXISTS / ADD COLUMN IF NOT EXISTS，重复执行幂等。
   # 不配这项时空白库没有任何业务表，报表接口直接 500。

@@ -550,7 +550,10 @@ function createWindow() {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url)
     return { action: 'deny' }
   })
-  win.loadURL(apiBase)
+  // 带版本号当查询串：升级后 URL 变了，Chromium 的缓存键跟着变，
+  // 即使 index.html 被历史缓存粘住，也不会再取到上一版的入口包。
+  // （后端已给静态资源打 Cache-Control: no-store，这里是给存量用户的补偿。）
+  win.loadURL(`${apiBase}/?v=${encodeURIComponent(app.getVersion())}`)
 }
 
 /** 只允许打开 userData 内的文件，防止渲染进程被注入后读取任意路径 */
