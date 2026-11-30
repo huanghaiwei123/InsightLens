@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchHistory } from '@/api'
 import { runtimeFor, bindSession, sendMessage, stopStream, resetRuntime } from '@/store/chatRuntime'
 import Icon from '@/components/Icon.vue'
+import MarkdownBody from '@/components/MarkdownBody.vue'
 
 const toast = inject('toast')
 const route = useRoute()
@@ -75,6 +76,24 @@ function legacyCopy(text) {
   try { ok = document.execCommand('copy') } catch (e) { ok = false }
   document.body.removeChild(ta)
   return ok
+}
+
+/**
+ * 回答里的链接：桌面端交系统浏览器打开，浏览器形态新开标签页。
+ * 用事件代理挂在消息列表上，流式追加的内容不需要单独绑定。
+ */
+function onContentClick(e) {
+  const a = e.target.closest && e.target.closest('a[href]')
+  if (!a) return
+  e.preventDefault()
+  const url = a.getAttribute('href') || ''
+  // markdown 里可能有相对链接或锚点，这种在本应用里没有落点，直接忽略
+  if (!/^https?:\/\//i.test(url)) return
+  if (window.electronAPI && window.electronAPI.openExternal) {
+    window.electronAPI.openExternal(url)
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer')
+  }
 }
 
 /**
@@ -163,7 +182,7 @@ watch(
 
     <div class="card">
       <div class="chat-layout">
-        <div class="msg-list" ref="listEl">
+        <div class="msg-list" ref="listEl" @click="onContentClick">
           <div v-if="historyLoading" class="empty">正在恢复这段对话…</div>
           <div v-else-if="!runtime.messages.length" class="empty">
             <div class="big">✦</div>
@@ -173,7 +192,10 @@ watch(
           <div v-for="(m, i) in runtime.messages" :key="i" class="msg" :class="m.role">
             <div class="avatar">{{ m.role === 'user' ? '我' : '◈' }}</div>
             <div class="msg-body">
-              <div class="bubble">{{ m.text || (runtime.streaming && m.role === 'bot' ? '正在思考…' : '') }}</div>
+              <div class="bubble">
+                <MarkdownBody v-if="m.role === 'bot' && m.text" :text="m.text" />
+                <template v-else>{{ m.role === 'user' ? m.text : (runtime.streaming ? '正在思考…' : '') }}</template>
+              </div>
               <div v-if="m.trace.length" class="trace-line">经过：{{ m.trace.join(' → ') }}</div>
               <!-- 还没出正文（正在思考）时不占位，出了正文才给时间与复制 -->
               <div v-if="m.text" class="msg-meta">

@@ -14,13 +14,16 @@
     "jre": "node scripts/prepare-jre.mjs",
     "test:chat": "electron scripts/tests/chat-stream-navigation.cjs",
     "test:copy": "electron scripts/tests/chat-copy.cjs",
+    "test:md": "electron scripts/tests/chat-markdown.cjs",
     "preelectron": "node scripts/prepare-runtime.mjs",
     "electron": "electron .",
     "predist": "node scripts/prepare-jre.mjs && node scripts/prepare-runtime.mjs && vite build",
     "dist": "node scripts/dist.mjs"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "dompurify": "^3.5.0",
+    "electron-updater": "^6.8.11",
+    "marked": "^18.3.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",
