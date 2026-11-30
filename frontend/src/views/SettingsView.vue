@@ -22,6 +22,56 @@ const activeLabel = computed(() => {
   return hit ? hit.label : '—'
 })
 
+// 版本与更新：网页形态没有 electronAPI，按钮要置灰并说明原因，不能点了没反应
+const appVersion = ref('')
+const updateDisabled = ref('')
+const checking = ref(false)
+const updateResult = ref(null) // { kind: 'ok' | 'warn' | 'err', text }
+const canCheckUpdate = computed(
+  () => typeof window.electronAPI?.checkUpdate === 'function' && !updateDisabled.value
+)
+
+// 主进程永远 resolve，不抛异常；这里只负责把状态码翻译成一句人话
+function describeUpdate(r) {
+  const res = r || {}
+  switch (res.status) {
+    case 'latest':
+      return { kind: 'ok', text: `已经是最新版本 ${res.current || ''}`.trim() }
+    case 'available':
+      return {
+        kind: 'ok',
+        text: `发现新版本 ${res.latest}，请按弹窗提示选择是否下载（当前 ${res.current}）`
+      }
+    case 'downloaded':
+      return { kind: 'ok', text: `${res.latest} 已下载完成，按提示重启即可安装` }
+    case 'disabled':
+      return { kind: 'warn', text: res.message || '当前环境不支持检查更新' }
+    case 'error':
+    case 'timeout':
+      return { kind: 'err', text: `检查失败：${res.message || '未知错误'}` }
+    default:
+      return { kind: 'warn', text: res.message || '更新检查没有返回结果' }
+  }
+}
+
+async function checkUpdate() {
+  if (checking.value) return
+  const api = window.electronAPI
+  if (!api || typeof api.checkUpdate !== 'function') {
+    updateResult.value = { kind: 'warn', text: '当前环境不支持检查更新（需要用桌面客户端打开）' }
+    return
+  }
+  checking.value = true
+  updateResult.value = null
+  try {
+    updateResult.value = describeUpdate(await api.checkUpdate())
+  } catch (e) {
+    updateResult.value = { kind: 'err', text: '检查失败：' + (e && e.message ? e.message : e) }
+  } finally {
+    checking.value = false
+  }
+}
+
 function applyMotion() {
   document.body.classList.toggle('less-motion', lessMotion.value)
   document.body.classList.toggle('no-particles', !particles.value)
@@ -86,6 +136,17 @@ onMounted(() => {
   document.body.classList.toggle('hide-trace', !showTrace.value)
   fetchConfig().then((d) => { root.value = d.workspaceRoot || '' }).catch(() => {})
   loadLlm()
+  const api = window.electronAPI
+  if (api && typeof api.appInfo === 'function') {
+    api.appInfo()
+      .then((d) => {
+        appVersion.value = (d && d.version) || ''
+        updateDisabled.value = (d && d.updateDisabled) || ''
+      })
+      .catch(() => { updateDisabled.value = '版本信息读取失败' })
+  } else {
+    updateDisabled.value = '网页版不支持检查更新，请用桌面客户端'
+  }
 })
 </script>
 
@@ -179,6 +240,31 @@ onMounted(() => {
           密钥只写入本机的 application-local.yaml，页面只显示头尾各 4 位；两家可以都填，随时切换。
         </p>
       </div>
+
+      <div class="card sp-12">
+        <div class="key-head">
+          <div>
+            <h2>版本与更新</h2>
+            <p class="desc">手动向 GitHub Releases 查一次有没有新版本；检查失败不影响现有功能。</p>
+          </div>
+          <span class="tag sage">当前 v{{ appVersion || '—' }}</span>
+        </div>
+
+        <div class="update-row">
+          <button class="btn primary" type="button" :disabled="checking || !canCheckUpdate" @click="checkUpdate">
+            {{ checking ? '检查中…' : '检查更新' }}
+          </button>
+          <span v-if="updateDisabled" class="desc">{{ updateDisabled }}</span>
+          <span v-else-if="checking" class="desc">正在连接更新源，网络不通时最多等 30 秒</span>
+        </div>
+
+        <p v-if="updateResult" class="update-result" :class="updateResult.kind">{{ updateResult.text }}</p>
+
+        <p class="desc update-note">
+          新版本包托管在 GitHub，国内网络可能连不上。若本机在用代理工具，请让它打开「系统代理」；
+          也可以设置环境变量 <span class="mono">INSIGHTLENS_PROXY=http://127.0.0.1:7897</span> 后重启应用再试。
+        </p>
+      </div>
     </div>
   </div>
 </template>
@@ -206,6 +292,13 @@ onMounted(() => {
 }
 .key-input:focus { border-color: rgba(217,122,69,.5); }
 .key-note { margin-top: 14px; }
+.update-row { display: flex; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+.update-result { margin: 12px 0 0; font-size: 13px; line-height: 1.6; }
+.update-result.ok { color: var(--sage); }
+.update-result.warn { color: var(--gold); }
+.update-result.err { color: var(--danger); }
+.update-note { margin-top: 10px; }
+.update-note .mono { user-select: all; }
 @media (max-width: 720px) {
   .providers { grid-template-columns: 1fr; }
   .key-row { flex-wrap: wrap; }
