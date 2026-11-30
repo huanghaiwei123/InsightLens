@@ -15,6 +15,7 @@
     "test:chat": "electron scripts/tests/chat-stream-navigation.cjs",
     "test:copy": "electron scripts/tests/chat-copy.cjs",
     "test:md": "electron scripts/tests/chat-markdown.cjs",
+    "test:update": "electron scripts/tests/settings-update.cjs",
     "preelectron": "node scripts/prepare-runtime.mjs",
     "electron": "electron .",
     "predist": "node scripts/prepare-jre.mjs && node scripts/prepare-runtime.mjs && vite build",
