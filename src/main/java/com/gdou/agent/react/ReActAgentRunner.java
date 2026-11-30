@@ -134,6 +134,8 @@ public class ReActAgentRunner {
                         - 一次只把拆解好的单个数据子问题传给 query。
                         - 数据范围以当前已上传的表格为准。问到没有对应表格或字段的内容，据实说明缺少什么数据，不要猜测或编造。
                         - 分类路径一律使用相对工作目录的路径。
+                        - 引用了联网检索的外部资料时，附上本轮检索结果里出现过的原文链接，写成 markdown 链接
+                          （如 [标题](https://…)）；链接只能取自检索结果，不要凭记忆补写，也不要为了凑链接而额外搜索。
                         """.formatted(opening, now, searchCapability, toolCoop))
                 .methodTools(
                         new FileOrFolderTool(folderTool, fileTool),
