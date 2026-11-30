@@ -5,6 +5,8 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('electronAPI', {
   openFile: (absPath) => ipcRenderer.invoke('file:open', absPath),
   showItemInFolder: (absPath) => ipcRenderer.invoke('file:show', absPath),
+  // 对话里的外链交给系统浏览器打开；浏览器形态没有这个 API，调用方要自己兜底
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   // 鼠标侧键由主进程转成导航意图；返回取消订阅函数，组件卸载时要调
   onNavigate: (handler) => {
     const listener = (_event, direction) => handler(direction)

@@ -542,6 +542,12 @@ function createWindow() {
   // 鼠标侧键（Windows 的 XButton1/2）在 Electron 里不会驱动页面历史，
   // 只会以 app-command 的形式到主进程，网页那边完全收不到，所以必须在这里接。
   wireNavigation(win)
+  // 对话里的外链走系统浏览器：不拦的话 target=_blank 会开出一个裸 Electron 窗口，
+  // 既没有地址栏也没有返回按钮，用户会以为程序卡住了
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+    return { action: 'deny' }
+  })
   win.loadURL(apiBase)
 }
 
@@ -563,6 +569,22 @@ ipcMain.handle('file:show', (_event, requested) => {
   const target = safePath(requested)
   if (!target) return '只允许定位工作区内的文件'
   shell.showItemInFolder(target)
+  return ''
+})
+
+/**
+ * 打开对话里的外链。链接来自模型输出，不能直接丢给系统：
+ * 只放行 http/https，file:、javascript: 这类一律拒绝。
+ */
+ipcMain.handle('shell:openExternal', async (_event, requested) => {
+  let url
+  try {
+    url = new URL(String(requested || ''))
+  } catch (_) {
+    return '链接格式不对'
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return '只允许打开 http/https 链接'
+  await shell.openExternal(url.toString())
   return ''
 })
 
