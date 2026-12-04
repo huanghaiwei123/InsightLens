@@ -86,7 +86,10 @@ public class GraphRunner {
                         if (nodeName.equals(NodeName.DONE)) {
                             log.info("[graph] <<< 结束(澄清中断) traceId={}, cost={}ms, questionToUser={}",
                                     traceId, System.currentTimeMillis() - start, state.getQuestionToUser());
-                            graphReturner = GraphReturner.builder().questionToUser(state.getQuestionToUser()).build();
+                            graphReturner = GraphReturner.builder()
+                                    .questionToUser(state.getQuestionToUser())
+                                    .verdict(state.getVerdict())
+                                    .build();
                         }
                     }
                     case NodeName.SCHEMA_RETRIEVE -> {
@@ -113,7 +116,12 @@ public class GraphRunner {
                     case NodeName.SUMMARIZE -> {
                         node.get(NodeName.SUMMARIZE).apply(state, ctx);
                         nodeName = nextSummarize(current);
-                        graphReturner = GraphReturner.builder().answer(state.getAnswer()).build();
+                        graphReturner = GraphReturner.builder()
+                                .answer(state.getAnswer())
+                                .sql(state.getSql())
+                                .verdict(state.getVerdict())
+                                .rowCount(state.getRowCount())
+                                .build();
                     }
                     default -> {
                         // 原实现遇到未知节点名会一直空转，这里收敛为结束并留一条 ERROR
