@@ -48,14 +48,28 @@ class GraphReturnerTest {
         Constructor<GraphReturner> noArg = GraphReturner.class.getDeclaredConstructor();
         assertThat(Modifier.isPublic(noArg.getModifiers())).isTrue();
 
-        Constructor<GraphReturner> allArgs =
-                GraphReturner.class.getDeclaredConstructor(String.class, String.class);
+        // 全参构造器要跟着字段走：加了 sql/verdict/rowCount 之后是五个参数
+        Constructor<GraphReturner> allArgs = GraphReturner.class.getDeclaredConstructor(
+                String.class, String.class, String.class, String.class, Integer.class);
         assertThat(Modifier.isPrivate(allArgs.getModifiers())).isTrue();
 
         Class<?> builder = Class.forName(GraphReturner.class.getName() + "$Builder");
         assertThat(Modifier.isPublic(builder.getModifiers())).isTrue();
         assertThat(Modifier.isStatic(builder.getModifiers())).isTrue();
         assertThat(Modifier.isPrivate(builder.getDeclaredConstructor().getModifiers())).isTrue();
+    }
+
+    @Test
+    @DisplayName("中间结果三字段按名构造，不会串位")
+    void intermediateFields() {
+        GraphReturner r = GraphReturner.builder()
+                .sql("select 1")
+                .verdict("ok")
+                .rowCount(3)
+                .build();
+        assertThat(r.getSql()).isEqualTo("select 1");
+        assertThat(r.getVerdict()).isEqualTo("ok");
+        assertThat(r.getRowCount()).isEqualTo(3);
     }
 
     @Test
