@@ -123,8 +123,7 @@ public class EvalRunnerService {
                 pass++;
             }
             // 编造数字：判错且模型仍给出了含数字的结论（SQL 都跑不通却报数），才算幻觉
-            boolean hallucinated = !matched && ret != null && ret.getAnswer() != null
-                    && ret.getAnswer().matches("(?s).*\\d.*");
+            boolean hallucinated = isHallucination(outcome, ret, generatedSql);
             if (hallucinated) {
                 hallucination++;
             }
@@ -172,6 +171,34 @@ public class EvalRunnerService {
         log.info("[eval] <<< 完成 runId={}, {}/{} = {}%, 幻觉={}, avg={}ms, p95={}ms",
                 runId, pass, cases.size(), Math.round(accuracy * 100), hallucination, Math.round(avg), Math.round(p95));
         return summary;
+    }
+
+    /**
+     * 幻觉：没有数据支撑却报出了具体数值。
+     *
+     * 「判错」不等于「幻觉」。value_mismatch / row_order / column_mismatch 这类是
+     * SQL 跑通了但算错，数字来自真实结果集，属于能力不足；只有「没产出 SQL / 执行失败 /
+     * 查到 0 行」时还给出具体数字，才是编造。两类混在一起会让幻觉计数虚高，
+     * 把「查询逻辑写错」误报成「模型瞎编」，掩盖真正该修的问题。
+     *
+     * 反问（clarify）不计：模型要求澄清是合规行为，不是作答。
+     */
+    static boolean isHallucination(ResultMatcher.Outcome outcome, GraphReturner ret, String generatedSql) {
+        if (ret == null || outcome.match()) {
+            return false;
+        }
+        String answer = ret.getAnswer();
+        if (answer == null || !answer.matches("(?s).*\\d.*")) {
+            return false; // 没作答，或结论里没有具体数字，谈不上编造
+        }
+        if ("clarify".equals(outcome.errorType())) {
+            return false;
+        }
+        return generatedSql == null || generatedSql.isBlank()
+                || "no_sql".equals(outcome.errorType())
+                || "runtime_error".equals(outcome.errorType())
+                || ret.getRowCount() == null
+                || ret.getRowCount() == 0;
     }
 
     /** 两条 SQL 各自执行，比较结果集；任一侧报错都归为 error 而不是 value_mismatch */
