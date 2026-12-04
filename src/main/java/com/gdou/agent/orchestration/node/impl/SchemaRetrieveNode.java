@@ -26,11 +26,16 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * ② Schema 检索节点
@@ -60,6 +65,15 @@ public class SchemaRetrieveNode implements Node {
 
     /** eval:// 这类伪协议是评测造数文件，没有真实 Excel，不能喂给模型读 */
     private static final String PSEUDO_PATH = "^[A-Za-z][A-Za-z0-9+.-]*://.*";
+
+    /** 值域注入：基数不超过这个值的文本列才列出取值（枚举、状态、渠道这类） */
+    private static final int DOMAIN_MAX_CARDINALITY = 20;
+
+    /** 每个 sheet 最多注入多少列的值域：宽表全注入会把 catalog 撑爆 */
+    private static final int DOMAIN_MAX_COLUMNS = 6;
+
+    /** 单个取值超过这个长度就认为不是枚举（长文本），该值不展示 */
+    private static final int DOMAIN_MAX_VALUE_LEN = 24;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -105,7 +119,7 @@ public class SchemaRetrieveNode implements Node {
             if (!seenSheet.add(path + "|" + sheet)) {
                 continue;
             }
-            List<String> columns;
+            List<ColumnMeta> columns;
             try {
                 columns = describeColumns(abs, sheet);
             } catch (Exception e) {
@@ -118,12 +132,13 @@ public class SchemaRetrieveNode implements Node {
                 log.warn("[schema] Excel 无列结构，跳过：file={}, sheet={}", path, sheet);
                 continue;
             }
+            Map<String, List<String>> domains = loadValueDomains(abs, sheet, columns);
             allowed.add(path);
             catalog.append("- 文件：").append(row.origName())
                     .append("（sheet：").append(sheet).append("，")
                     .append(row.rowCount() == null ? 0 : row.rowCount()).append(" 行）\n")
                     .append("  路径：").append(path).append("\n")
-                    .append("  列：").append(String.join(", ", columns)).append("\n");
+                    .append("  列：").append(renderColumns(columns, domains)).append("\n");
         }
         Set<String> systemTables = SchemaConstant.SYSTEM_TABLES;
         // 表名白名单只留系统表：用户数据改走 read_xlsx 路径校验，
@@ -274,14 +289,110 @@ public class SchemaRetrieveNode implements Node {
     }
 
     /** 用 DESCRIBE 现场读列结构，避免缓存；sheet 为空时读第一个工作表 */
-    private List<String> describeColumns(Path abs, String sheet) {
+    private List<ColumnMeta> describeColumns(Path abs, String sheet) {
+        return jdbc.query("DESCRIBE SELECT * FROM " + xlsxSource(abs, sheet),
+                (rs, n) -> new ColumnMeta(rs.getString("column_name"), rs.getString("column_type")));
+    }
+
+    /** read_xlsx 表达式：路径与 sheet 都按 SQL 字面量转义 */
+    private String xlsxSource(Path abs, String sheet) {
         String pathLiteral = abs.toString().replace('\\', '/').replace("'", "''");
-        String from = sheet.isEmpty()
+        return sheet.isEmpty()
                 ? "read_xlsx('" + pathLiteral + "')"
-                : "read_xlsx('" + pathLiteral + "', sheet = '"
-                        + sheet.replace("'", "''") + "')";
-        return jdbc.query("DESCRIBE SELECT * FROM " + from,
-                (rs, n) -> rs.getString("column_name") + " " + rs.getString("column_type"));
+                : "read_xlsx('" + pathLiteral + "', sheet = '" + sheet.replace("'", "''") + "')";
+    }
+
+    /** 拼「名 类型 [取值: a/b/c]」；没有值域时退回原来的「名 类型」 */
+    private static String renderColumns(List<ColumnMeta> columns, Map<String, List<String>> domains) {
+        StringBuilder sb = new StringBuilder();
+        for (ColumnMeta c : columns) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(c.name()).append(' ').append(c.type());
+            List<String> domain = domains.get(c.name());
+            if (domain != null && !domain.isEmpty()) {
+                sb.append(" [取值: ").append(String.join("/", domain)).append(']');
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 值域注入：只给「列名 + 类型」时，模型遇到「是否超时」只能猜值是 是/否 还是 超时/正常，
+     * 猜错就写出恒为 0 行的 SQL（评测里 q13 正是这样挂的）。
+     *
+     * 成本控制：read_xlsx 不是表，每次引用都会重新解析 Excel。所以先把所有文本列的
+     * COUNT(DISTINCT) 用一条 SELECT 算完（一次扫描），再对低基数列用 CTE + UNION ALL
+     * 一次扫描取全部取值。实测同一 sheet 取 4 列：逐列 DISTINCT 344ms，CTE 复用扫描 52ms。
+     *
+     * 失败一律降级为「无值域」：值域只是给模型的提示，缺了顶多退回改动前的表现，
+     * 不能因为它让整个 sheet 被跳过。
+     */
+    private Map<String, List<String>> loadValueDomains(Path abs, String sheet, List<ColumnMeta> columns) {
+        List<String> textCols = columns.stream()
+                .filter(c -> c.type() != null && c.type().toUpperCase(Locale.ROOT).startsWith("VARCHAR"))
+                .map(ColumnMeta::name)
+                .toList();
+        if (textCols.isEmpty()) {
+            return Map.of();
+        }
+        String from = xlsxSource(abs, sheet);
+        // 一条 SELECT 算完所有文本列的基数：COUNT(DISTINCT) 精确、且只需一次扫描。
+        // 不用 SUMMARIZE —— 它走 DuckDB JDBC 会报 "No row in context"（同一语句在 CLI/Python 正常），
+        // 而且会顺带算 avg/std 这些用不上的统计量。
+        String counts = textCols.stream()
+                .map(c -> "COUNT(DISTINCT \"" + c.replace("\"", "\"\"") + "\")")
+                .collect(Collectors.joining(", "));
+        List<Long> cards;
+        try {
+            // 按列序号读，不按列名：避免别名大小写与中文别名在驱动里的差异
+            cards = jdbc.query("SELECT " + counts + " FROM " + from, (rs, n) -> {
+                List<Long> out = new ArrayList<>(textCols.size());
+                for (int i = 1; i <= textCols.size(); i++) {
+                    out.add(rs.getLong(i));
+                }
+                return out;
+            }).get(0);
+        } catch (Exception e) {
+            log.warn("[schema] 统计列基数失败，跳过值域注入：file={}, sheet={}, err={}",
+                    abs, sheet, e.getMessage());
+            return Map.of();
+        }
+
+        // 低基数列才值得列取值：高基数列（单号、ID）把所有值摊开既没用又占 token
+        List<String> picked = new ArrayList<>();
+        for (int i = 0; i < textCols.size() && picked.size() < DOMAIN_MAX_COLUMNS; i++) {
+            long n = cards.get(i);
+            if (n > 0 && n <= DOMAIN_MAX_CARDINALITY) {
+                picked.add(textCols.get(i));
+            }
+        }
+        if (picked.isEmpty()) {
+            return Map.of();
+        }
+
+        String union = picked.stream()
+                .map(c -> "SELECT '" + c.replace("'", "''") + "' AS col, CAST(\""
+                        + c.replace("\"", "\"\"") + "\" AS VARCHAR) AS v FROM t GROUP BY v")
+                .collect(Collectors.joining(" UNION ALL "));
+        Map<String, List<String>> domains = new LinkedHashMap<>();
+        try {
+            jdbc.query("WITH t AS (SELECT * FROM " + from + ") " + union, (java.sql.ResultSet rs) -> {
+                String col = rs.getString("col");
+                String v = rs.getString("v");
+                if (v != null && v.length() <= DOMAIN_MAX_VALUE_LEN) {
+                    domains.computeIfAbsent(col, k -> new ArrayList<>()).add(v);
+                }
+            });
+        } catch (Exception e) {
+            log.warn("[schema] 取值域失败，跳过值域注入：file={}, sheet={}, err={}",
+                    abs, sheet, e.getMessage());
+            return Map.of();
+        }
+        // 值本身无序（GROUP BY 不保证顺序），排一下保证同一份数据每次拼出来的提示词一致
+        domains.values().forEach(v -> v.sort(Comparator.naturalOrder()));
+        return domains;
     }
 
     private SheetRow mapRow(java.sql.ResultSet rs) throws java.sql.SQLException {
@@ -290,6 +401,8 @@ public class SchemaRetrieveNode implements Node {
     }
 
     private record SheetRow(String origName, String filePath, String sheetName, Long rowCount) {}
+
+    private record ColumnMeta(String name, String type) {}
 }
 
 /**

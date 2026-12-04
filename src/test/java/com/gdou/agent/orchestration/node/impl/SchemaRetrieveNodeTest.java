@@ -102,7 +102,11 @@ class SchemaRetrieveNodeTest {
                 .contains("会员充值.xlsx")
                 .contains("sheet：充值")
                 .contains("路径：" + abs)
-                .contains("会员ID", "会员等级", "充值日期", "充值金额");
+                .contains("会员ID", "会员等级", "充值日期", "充值金额")
+                // 低基数列带取值域：「会员等级」只有金卡/银卡 两个值
+                .contains("[取值: 金卡/银卡]")
+                // 数值列不取值域：值域只对枚举/状态这类文本列有意义
+                .doesNotContain("[取值: 100.0");
         assertThat(state.getAllowedFilePaths()).containsExactly(abs);
         // 系统表清单不再混入用户文件名
         assertThat(state.getCandidateTables()).contains("file_view").doesNotContain("会员充值.xlsx");
