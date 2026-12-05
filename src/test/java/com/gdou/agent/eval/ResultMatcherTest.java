@@ -127,6 +127,87 @@ class ResultMatcherTest {
         assertThat(cmp(gold, actual, false).match()).isTrue();
     }
 
+    // ---------------- 允许多返回列（allowExtraColumns） ----------------
+
+    private static ResultMatcher.Outcome cmpExtra(List<Map<String, Object>> gold,
+                                                  List<Map<String, Object>> actual,
+                                                  boolean ordered) {
+        return ResultMatcher.compare(gold, actual, ordered, true);
+    }
+
+    @Test
+    @DisplayName("允许多列：按列名投影后一致即判对，多给的一列不算错")
+    void extraColumnToleratedByProjection() {
+        List<Map<String, Object>> gold = rows(row("退款原因", "商品质量"));
+        List<Map<String, Object>> actual = rows(row("退款原因", "商品质量", "refund_count", 10L));
+
+        ResultMatcher.Outcome o = cmpExtra(gold, actual, false);
+        assertThat(o.match()).isTrue();
+        assertThat(o.detail()).contains("忽略额外列").contains("refund_count");
+    }
+
+    @Test
+    @DisplayName("多列但 gold 列名找不到：退回 schema_wrong，不猜哪一列对应哪一列")
+    void extraColumnWithMissingGoldNameFails() {
+        List<Map<String, Object>> gold = rows(row("退款原因", "商品质量"));
+        List<Map<String, Object>> actual = rows(row("reason", "商品质量", "refund_count", 10L));
+
+        ResultMatcher.Outcome o = cmpExtra(gold, actual, false);
+        assertThat(o.match()).isFalse();
+        assertThat(o.errorType()).isEqualTo("schema_wrong");
+        assertThat(o.detail()).contains("列名缺失").contains("退款原因");
+    }
+
+    @Test
+    @DisplayName("多列不放过粒度变化：行数变多说明 GROUP BY 变了，仍判错")
+    void extraColumnDoesNotRescueGrainedChange() {
+        // gold：品类总额 1 行；actual：按品类+日期分组 3 行。列是超集，但 SUM 含义已变
+        List<Map<String, Object>> gold = rows(row("品类", "女装", "总额", 100L));
+        List<Map<String, Object>> actual = rows(
+                row("品类", "女装", "日期", "2026-11-01", "总额", 30L),
+                row("品类", "女装", "日期", "2026-11-02", "总额", 40L),
+                row("品类", "女装", "日期", "2026-11-03", "总额", 30L));
+
+        ResultMatcher.Outcome o = cmpExtra(gold, actual, false);
+        assertThat(o.match()).isFalse();
+        assertThat(o.errorType()).isEqualTo("value_mismatch");
+    }
+
+    @Test
+    @DisplayName("多列不放过取值错误：投影后值仍逐行一致")
+    void extraColumnDoesNotHideWrongValue() {
+        List<Map<String, Object>> gold = rows(row("品类", "女装", "退款率", "0.12"));
+        List<Map<String, Object>> actual = rows(row("品类", "女装", "退款率", "0.21", "笔数", 8L));
+
+        ResultMatcher.Outcome o = cmpExtra(gold, actual, false);
+        assertThat(o.match()).isFalse();
+        assertThat(o.errorType()).isEqualTo("value_mismatch");
+    }
+
+    @Test
+    @DisplayName("允许多列时行序仍严格：ORDER BY 语义不能被额外列冲淡")
+    void extraColumnKeepsOrderCheck() {
+        List<Map<String, Object>> gold = rows(row("渠道", "A"), row("渠道", "B"));
+        List<Map<String, Object>> actual = rows(
+                row("渠道", "B", "rate", "0.3"),
+                row("渠道", "A", "rate", "0.1"));
+
+        ResultMatcher.Outcome o = cmpExtra(gold, actual, true);
+        assertThat(o.match()).isFalse();
+        assertThat(o.errorType()).isEqualTo("row_order");
+    }
+
+    @Test
+    @DisplayName("actual 比 gold 窄时仍判错：投影只在「多给列」方向生效")
+    void narrowerActualStillFails() {
+        List<Map<String, Object>> gold = rows(row("a", 1, "b", 2));
+        List<Map<String, Object>> actual = rows(row("a", 1));
+
+        ResultMatcher.Outcome o = cmpExtra(gold, actual, false);
+        assertThat(o.match()).isFalse();
+        assertThat(o.errorType()).isEqualTo("schema_wrong");
+    }
+
     // ---------------- 排序语义 ----------------
 
     @Test

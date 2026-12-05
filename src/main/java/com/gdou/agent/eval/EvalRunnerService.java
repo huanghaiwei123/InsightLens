@@ -58,6 +58,15 @@ public class EvalRunnerService {
     @Value("${agent.eval.set-path:}")
     private String setPath;
 
+    /**
+     * 判定口径：是否允许多返回列。
+     * 默认 true（多给一列对用户是净收益），判定走「按列名投影后再比」；
+     * 设成 false 回到严格口径（列数必须相等），用于两组数字对照，别把它当成开关随意拨 ——
+     * 报数时必须写明这一批用的是哪种口径。
+     */
+    @Value("${agent.eval.allow-extra-columns:true}")
+    private boolean allowExtraColumns;
+
     @Value("${insightlens.llm.provider:openai}")
     private String provider;
 
@@ -216,7 +225,7 @@ public class EvalRunnerService {
             return new ResultMatcher.Outcome(false, "runtime_error", "生成 SQL 执行失败：" + e.getMessage());
         }
         boolean ordered = goldSql.toLowerCase(Locale.ROOT).contains("order by");
-        return ResultMatcher.compare(goldRows, actualRows, ordered);
+        return ResultMatcher.compare(goldRows, actualRows, ordered, allowExtraColumns);
     }
 
     private List<EvalCase> loadCases() {

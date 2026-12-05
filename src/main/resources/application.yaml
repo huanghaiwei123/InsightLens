@@ -186,6 +186,9 @@ agent:
     # 打包给用户时绝不能打开 —— 一次跑批要调 50 次以上大模型，既是费用风险也是暴露面。
     # 用法：--agent.eval.enabled=true 后 POST /eval/run
     enabled: false
+    # 判定口径：true = 允许多返回列（gold 的列按名投影后再比，多出的列忽略）；
+    # false = 严格口径（列数必须相等）。两批数字不能混着报。
+    allow-extra-columns: true
 
 insightlens:
   llm:
