@@ -67,13 +67,6 @@ public class AnalysisState implements Serializable {
     /** 面向用户的局限说明（judge 生成最终回答时使用）；无局限时为 null */
     private String dataLimitationNote;
 
-    /**
-     * 用户上传数据自身的矛盾提示（同一文件里汇总 sheet 与明细 sheet 数字不一致）。
-     * 由 schema_retrieve 用纯代码体检得出，不改数据、不参与路由；summarize 在「本轮真的读了
-     * 这张文件」时把它追加到回答末尾。数据是用户的，系统不替用户判断谁对，只负责如实说出来。
-     */
-    private java.util.List<String> dataWarnings;
-
     /** 当前生成的 SQL */
     private String sql;
 

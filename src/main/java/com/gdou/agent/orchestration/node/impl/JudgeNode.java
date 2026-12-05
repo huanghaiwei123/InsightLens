@@ -110,14 +110,6 @@ public class JudgeNode implements Node {
             }
             builder.append("\n");
         }
-        // 用户上传的文件自相矛盾（同文件汇总表与明细表数字不一致）属于数据问题，不是 SQL 写错，
-        // 因此只作为「别据此判 off_target」的背景给出；面向用户的提示由 summarize 统一追加，
-        // 不要求 judge 在 answer 里复述——它写不写全凭模型自觉，那种提示不可靠。
-        if (state.getDataWarnings() != null && !state.getDataWarnings().isEmpty()) {
-            builder.append("数据一致性检查（用户文件自身矛盾，仅供你判断，不要写进 answer）：")
-                    .append(String.join("；", state.getDataWarnings()))
-                    .append("\n");
-        }
         return builder.toString();
     }
 

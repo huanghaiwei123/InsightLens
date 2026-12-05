@@ -2,7 +2,6 @@ package com.gdou.agent.orchestration.node.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gdou.agent.infra.llm.LlmClient;
-import com.gdou.agent.infra.quality.SheetConsistencyChecker;
 import com.gdou.agent.infra.stream.NoOpStreamSink;
 import com.gdou.agent.orchestration.AnalysisState;
 import com.gdou.agent.orchestration.RunContext;
@@ -70,14 +69,10 @@ class SchemaRetrieveNodeTest {
         llmClient = mock(LlmClient.class);
         // 评估每次都会调用模型，默认给一个「可满足」结果；需要其他结论的用例自行覆盖
         when(llmClient.call(anyList())).thenReturn(DEFAULT_ASSESSMENT);
-        // 一致性体检用真实实现 + 同一个临时库：注入 null 会让它静默降级，测试就白跑了
-        SheetConsistencyChecker consistencyChecker = new SheetConsistencyChecker();
-        ReflectionTestUtils.setField(consistencyChecker, "jdbc", jdbc);
         ReflectionTestUtils.setField(node, "jdbc", jdbc);
         ReflectionTestUtils.setField(node, "llmClient", llmClient);
         ReflectionTestUtils.setField(node, "objectMapper", new ObjectMapper());
         ReflectionTestUtils.setField(node, "workSpace", workspace.toString());
-        ReflectionTestUtils.setField(node, "consistencyChecker", consistencyChecker);
         state = new AnalysisState();
     }
 
@@ -118,8 +113,6 @@ class SchemaRetrieveNodeTest {
         assertThat(state.getAllowedFilePaths()).containsExactly(abs);
         // 系统表清单不再混入用户文件名
         assertThat(state.getCandidateTables()).contains("file_view").doesNotContain("会员充值.xlsx");
-        // 单 sheet 文件没有表间矛盾，不能凭空产生提示
-        assertThat(state.getDataWarnings()).isEmpty();
     }
 
     @Test

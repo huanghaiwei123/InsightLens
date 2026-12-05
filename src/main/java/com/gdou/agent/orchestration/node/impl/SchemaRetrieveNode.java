@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gdou.agent.infra.constant.SchemaConstant;
 import com.gdou.agent.infra.holder.SessionHolder;
 import com.gdou.agent.infra.llm.LlmClient;
-import com.gdou.agent.infra.quality.SheetConsistencyChecker;
 import com.gdou.agent.orchestration.AnalysisState;
 import com.gdou.agent.orchestration.RunContext;
 import com.gdou.agent.orchestration.node.Node;
@@ -93,13 +92,6 @@ public class SchemaRetrieveNode implements Node {
     @Autowired
     private ObjectMapper objectMapper;
 
-    /**
-     * 用户数据一致性体检：同一文件里「汇总 sheet」与「明细 sheet」数字对不上时，产出一条
-     * 给用户的提示。数据是用户的、系统不改；但答出来的数字可能来自其中一张表，必须说出来。
-     */
-    @Autowired
-    private SheetConsistencyChecker consistencyChecker;
-
     /** 上传文件根目录：file_path 相对它存放，read_xlsx 需要绝对路径 */
     @Value("${agent.workspace}")
     private String workSpace;
@@ -124,8 +116,6 @@ public class SchemaRetrieveNode implements Node {
         Set<String> allowed = new LinkedHashSet<>();
         StringBuilder catalog = new StringBuilder();
         Set<String> seenSheet = new HashSet<>();
-        // 一致性体检的输入：每张 sheet 的文件名、绝对路径与真实列，收完一起比对
-        List<SheetConsistencyChecker.Sheet> sheetFacts = new ArrayList<>();
         for (SheetRow row : rows) {
             Path abs = resolveRealFile(workspace, row.filePath());
             if (abs == null) {
@@ -151,10 +141,6 @@ public class SchemaRetrieveNode implements Node {
             }
             Map<String, List<String>> domains = loadValueDomains(abs, sheet, columns);
             allowed.add(path);
-            sheetFacts.add(new SheetConsistencyChecker.Sheet(row.origName(), path, sheet,
-                    columns.stream()
-                            .map(c -> new SheetConsistencyChecker.Column(c.name(), c.type()))
-                            .toList()));
             catalog.append("- 文件：").append(row.origName())
                     .append("（sheet：").append(sheet).append("，")
                     .append(row.rowCount() == null ? 0 : row.rowCount()).append(" 行）\n")
@@ -162,10 +148,6 @@ public class SchemaRetrieveNode implements Node {
                     .append("  列：").append(renderColumns(columns, domains)).append("\n");
         }
         Set<String> systemTables = SchemaConstant.SYSTEM_TABLES;
-        // 用户数据自身的矛盾在列结构一拿到就能查：同一文件里汇总表与明细表是否对得上。
-        // 放在这里而不是回答阶段，是因为它只依赖「文件 + 真实列」，与本次问了什么无关；
-        // 是否真的提示给用户，由 summarize 按「本轮读了哪张文件」决定。
-        state.setDataWarnings(checkDataConsistency(sheetFacts));
         // 表名白名单只留系统表：用户数据改走 read_xlsx 路径校验，
         // 不再把 Excel 文件名塞进 candidateTables 让模型误以为是表。
         state.setCandidateTables(new ArrayList<>(systemTables));
@@ -211,32 +193,9 @@ public class SchemaRetrieveNode implements Node {
         // 列结构已就绪，此时判断「这些数据能不能回答问题」最省事：再往下就得先写 SQL 才发现缺列
         assessDataCapability(state, fileCatalog);
 
-        log.info("[schema] <<< cost={}ms, 系统表数={}, tableSchemas 字符数={}, fileCatalog 字符数={}, 数据判断={}, 一致性提示={}",
+        log.info("[schema] <<< cost={}ms, 系统表数={}, tableSchemas 字符数={}, fileCatalog 字符数={}, 数据判断={}",
                 System.currentTimeMillis() - start, ddlList.size(), tableSchemas.length(),
-                fileCatalog.length(), state.getDataSufficiency(),
-                state.getDataWarnings() == null ? 0 : state.getDataWarnings().size());
-    }
-
-    /**
-     * 用户数据一致性体检：同一文件多 sheet 时，比对「汇总 sheet」与「明细 sheet」的数字。
-     * 纯代码、不调模型；失败一律降级为空列表——提示能帮用户少踩一次坑，
-     * 但不值得因为它让整轮问答失败。
-     */
-    private List<String> checkDataConsistency(List<SheetConsistencyChecker.Sheet> sheetFacts) {
-        if (sheetFacts.size() < 2) {
-            // 单 sheet 文件不存在「表间矛盾」，直接跳过，不产生任何查询开销
-            return List.of();
-        }
-        try {
-            List<String> warnings = consistencyChecker.check(sheetFacts);
-            if (!warnings.isEmpty()) {
-                log.warn("[schema] 用户数据一致性体检发现问题（不改用户数据，只在回答里提示）：{}", warnings);
-            }
-            return warnings;
-        } catch (Exception e) {
-            log.warn("[schema] 数据一致性体检失败，跳过提示：err={}", e.getMessage());
-            return List.of();
-        }
+                fileCatalog.length(), state.getDataSufficiency());
     }
 
     /**
