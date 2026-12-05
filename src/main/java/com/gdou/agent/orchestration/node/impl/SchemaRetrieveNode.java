@@ -75,6 +75,13 @@ public class SchemaRetrieveNode implements Node {
     /** 单个取值超过这个长度就认为不是枚举（长文本），该值不展示 */
     private static final int DOMAIN_MAX_VALUE_LEN = 24;
 
+    /**
+     * 值域注入：基数 / 行数超过这个比例就当作「近似唯一列」（单号、姓名、地址、时间戳），跳过不注入。
+     * 这类列基数虽然可能不高，但每个值只对应一两行，列出来等于把整列贴给模型——
+     * 既帮不上 WHERE 的忙，又挤占 token，还会让模型误以为该列适合当分组维度。
+     */
+    private static final double DOMAIN_UNIQUE_RATIO = 0.8;
+
     @Autowired
     private JdbcTemplate jdbc;
 
@@ -325,6 +332,7 @@ public class SchemaRetrieveNode implements Node {
      * 成本控制：read_xlsx 不是表，每次引用都会重新解析 Excel。所以先把所有文本列的
      * COUNT(DISTINCT) 用一条 SELECT 算完（一次扫描），再对低基数列用 CTE + UNION ALL
      * 一次扫描取全部取值。实测同一 sheet 取 4 列：逐列 DISTINCT 344ms，CTE 复用扫描 52ms。
+     * 行数在这条 SELECT 里顺带取（首列 COUNT(*)），用来识别近似唯一列，不再单独扫一遍。
      *
      * 失败一律降级为「无值域」：值域只是给模型的提示，缺了顶多退回改动前的表现，
      * 不能因为它让整个 sheet 被跳过。
@@ -339,17 +347,19 @@ public class SchemaRetrieveNode implements Node {
         }
         String from = xlsxSource(abs, sheet);
         // 一条 SELECT 算完所有文本列的基数：COUNT(DISTINCT) 精确、且只需一次扫描。
+        // 首列多取一个 COUNT(*) 作为行数分母，判定「近似唯一列」时要用。
         // 不用 SUMMARIZE —— 它走 DuckDB JDBC 会报 "No row in context"（同一语句在 CLI/Python 正常），
         // 而且会顺带算 avg/std 这些用不上的统计量。
-        String counts = textCols.stream()
+        String counts = "COUNT(*), " + textCols.stream()
                 .map(c -> "COUNT(DISTINCT \"" + c.replace("\"", "\"\"") + "\")")
                 .collect(Collectors.joining(", "));
         List<Long> cards;
         try {
-            // 按列序号读，不按列名：避免别名大小写与中文别名在驱动里的差异
+            // 按列序号读，不按列名：避免别名大小写与中文别名在驱动里的差异。
+            // 序号 1 是行数，2..n+1 依次对应 textCols。
             cards = jdbc.query("SELECT " + counts + " FROM " + from, (rs, n) -> {
-                List<Long> out = new ArrayList<>(textCols.size());
-                for (int i = 1; i <= textCols.size(); i++) {
+                List<Long> out = new ArrayList<>(textCols.size() + 1);
+                for (int i = 1; i <= textCols.size() + 1; i++) {
                     out.add(rs.getLong(i));
                 }
                 return out;
@@ -359,14 +369,25 @@ public class SchemaRetrieveNode implements Node {
                     abs, sheet, e.getMessage());
             return Map.of();
         }
+        if (cards.isEmpty()) {
+            return Map.of();
+        }
+        long rows = cards.get(0);
 
         // 低基数列才值得列取值：高基数列（单号、ID）把所有值摊开既没用又占 token
         List<String> picked = new ArrayList<>();
         for (int i = 0; i < textCols.size() && picked.size() < DOMAIN_MAX_COLUMNS; i++) {
-            long n = cards.get(i);
-            if (n > 0 && n <= DOMAIN_MAX_CARDINALITY) {
-                picked.add(textCols.get(i));
+            long n = cards.get(i + 1);
+            if (n <= 0 || n > DOMAIN_MAX_CARDINALITY) {
+                continue;
             }
+            if (rows > 0 && n > rows * DOMAIN_UNIQUE_RATIO) {
+                // 近似唯一列：取值几乎一行一个，注入等于泄漏整列，且对筛选/分组毫无提示作用
+                log.debug("[schema] 列近似唯一，跳过值域注入：col={}, 基数={}, 行数={}",
+                        textCols.get(i), n, rows);
+                continue;
+            }
+            picked.add(textCols.get(i));
         }
         if (picked.isEmpty()) {
             return Map.of();

@@ -105,6 +105,9 @@ class SchemaRetrieveNodeTest {
                 .contains("会员ID", "会员等级", "充值日期", "充值金额")
                 // 低基数列带取值域：「会员等级」只有金卡/银卡 两个值
                 .contains("[取值: 金卡/银卡]")
+                // 近似唯一列不注入：3 行 3 个不同值，列出来等于把整列贴给模型
+                .doesNotContain("会员ID VARCHAR [取值")
+                .containsOnlyOnce("[取值:")
                 // 数值列不取值域：值域只对枚举/状态这类文本列有意义
                 .doesNotContain("[取值: 100.0");
         assertThat(state.getAllowedFilePaths()).containsExactly(abs);
