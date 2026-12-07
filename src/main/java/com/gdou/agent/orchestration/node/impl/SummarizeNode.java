@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,36 +67,65 @@ public class SummarizeNode implements Node {
 
     /**
      * 从 SQL 里解析本轮读了哪些文件 / sheet，转成一句给用户看的来源说明。
-     * 返回 null 表示不必追加：没读用户文件、清单缺失、或模型自己已经写清楚了。
+     * 返回 null 表示不必追加：没读用户文件、或模型自己已经写清楚了。
      */
     private String dataSource(String answer, AnalysisState state) {
         String sql = state.getSql();
-        String catalog = state.getFileCatalog();
-        if (sql == null || sql.isBlank() || catalog == null || catalog.isBlank()) {
+        if (sql == null || sql.isBlank()) {
             // 没执行查询（澄清中断 / 修正耗尽）就谈不上来源
             return null;
         }
-        Map<String, List<SheetRef>> byPath = parseCatalog(catalog);
+        String catalog = state.getFileCatalog();
+        Map<String, List<SheetRef>> byPath = (catalog == null || catalog.isBlank())
+                ? Map.of() : parseCatalog(catalog);
         LinkedHashSet<String> labels = new LinkedHashSet<>();
         Matcher matcher = XLSX_REF.matcher(sql);
         while (matcher.find()) {
             String path = matcher.group(1).replace("''", "'");
             String sheet = matcher.group(2) == null ? "" : matcher.group(2).replace("''", "'");
-            SheetRef ref = lookup(byPath.get(path), sheet);
+            SheetRef ref = lookup(byPath.get(normalizePath(path)), sheet);
             if (ref != null) {
-                labels.add("「" + ref.fileName() + "」的 sheet「" + ref.sheetName() + "」");
+                labels.add(label(ref.fileName(), ref.sheetName()));
+            } else {
+                // 清单没对上（模型改了路径写法、分隔符或大小写）：退化成 SQL 里的物理文件名。
+                // 名字不如清单里的上传名友好，但有来源总比静默丢失强，用户至少能定位到文件。
+                String base = baseName(path);
+                if (!base.isEmpty()) {
+                    labels.add(label(base, sheet));
+                    log.info("[summarize] 文件清单未命中，改用 SQL 路径末段作来源：{}", base);
+                }
             }
         }
         if (labels.isEmpty()) {
+            log.warn("[summarize] 未匹配到来源：catalog 段数={}, sql={}", byPath.size(), sql);
             return null;
         }
         for (String label : labels) {
             // 模型已经在回答里点过文件名，再加一行是重复；它自己写了就不管
             if (answer.contains(fileNameOf(label))) {
+                log.info("[summarize] 回答已含文件名，不重复追加：{}", label);
                 return null;
             }
         }
         return "数据来源：" + String.join("、", labels) + "。";
+    }
+
+    /** 统一分隔符与大小写再比对：Windows 路径大小写不敏感，模型也常把 / 写成 \ */
+    private static String normalizePath(String p) {
+        return p == null ? "" : p.trim().replace('\\', '/').toLowerCase(Locale.ROOT);
+    }
+
+    /** 取路径最后一段：SQL 里的绝对路径兜底成文件名 */
+    private static String baseName(String path) {
+        int at = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        return at >= 0 ? path.substring(at + 1).trim() : path.trim();
+    }
+
+    /** 有 sheet 就带上，没传 sheet 时只说文件名 */
+    private static String label(String fileName, String sheetName) {
+        return sheetName == null || sheetName.isBlank()
+                ? "「" + fileName + "」"
+                : "「" + fileName + "」的 sheet「" + sheetName + "」";
     }
 
     /** 从「「文件名」的 sheet「表名」」里取文件名，只用于判断回答是否已提及 */
@@ -128,7 +158,7 @@ public class SummarizeNode implements Node {
             if (path == null || fileName.isEmpty()) {
                 continue;
             }
-            out.computeIfAbsent(path, k -> new ArrayList<>()).add(new SheetRef(fileName, sheetName));
+            out.computeIfAbsent(normalizePath(path), k -> new ArrayList<>()).add(new SheetRef(fileName, sheetName));
         }
         return out;
     }

@@ -118,4 +118,53 @@ class SummarizeNodeTest {
 
         assertThat(state.getAnswer()).isEqualTo("请确认你要看哪个时间范围");
     }
+
+    /** 真实场景：中文目录 + 模型把 / 写成 \ + 大小写不一致，仍须命中清单里的上传名 */
+    @Test
+    @DisplayName("路径分隔符与大小写不同也能匹配到清单")
+    void matchPathDespiteSlashAndCase() {
+        String cnPath = "C:/Users/huanghaiwei/AppData/Roaming/insightlens-frontend"
+                + "/data/excel/电商运营/退款分析/InsightLens测试_01_电商订单退款明细_008bacce.xlsx";
+        String catalog = """
+                - 文件：InsightLens测试_01_电商订单退款明细_008bacce.xlsx（sheet：退款明细，30 行）
+                  路径：%s
+                  列：订单号(VARCHAR), 退款原因(VARCHAR)
+                """.formatted(cnPath);
+        AnalysisState state = new AnalysisState();
+        state.setAnswer("尺码不符 4 笔，质量问题 2 笔");
+        state.setSql("SELECT COUNT(*) FROM read_xlsx('"
+                + "C:\\Users\\huanghaiwei\\AppData\\Roaming\\insightlens-Frontend"
+                + "\\data\\excel\\电商运营\\退款分析\\InsightLens测试_01_电商订单退款明细_008bacce.xlsx"
+                + "', sheet = '退款明细')");
+        state.setFileCatalog(catalog);
+
+        node.apply(state, CTX);
+
+        assertThat(state.getAnswer()).contains(
+                "数据来源：「InsightLens测试_01_电商订单退款明细_008bacce.xlsx」的 sheet「退款明细」。");
+    }
+
+    @Test
+    @DisplayName("清单缺失时退化成 SQL 里的物理文件名，不留空")
+    void fallbackToSqlFileNameWithoutCatalog() {
+        AnalysisState state = new AnalysisState();
+        state.setAnswer("共 5 个退款原因");
+        state.setSql("SELECT COUNT(*) FROM read_xlsx('" + REFUND_PATH + "', sheet = '退款明细')");
+
+        node.apply(state, CTX);
+
+        assertThat(state.getAnswer()).endsWith("数据来源：「refund.xlsx」的 sheet「退款明细」。");
+    }
+
+    @Test
+    @DisplayName("退化分支下模型已写文件名仍不重复追加")
+    void fallbackStillSkipsWhenMentioned() {
+        AnalysisState state = new AnalysisState();
+        state.setAnswer("在 refund.xlsx 的退款明细里共 5 个原因");
+        state.setSql("SELECT COUNT(*) FROM read_xlsx('" + REFUND_PATH + "', sheet = '退款明细')");
+
+        node.apply(state, CTX);
+
+        assertThat(state.getAnswer()).isEqualTo("在 refund.xlsx 的退款明细里共 5 个原因");
+    }
 }
