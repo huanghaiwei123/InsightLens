@@ -105,9 +105,9 @@ class SchemaRetrieveNodeTest {
                 .contains("会员ID", "会员等级", "充值日期", "充值金额")
                 // 低基数列带取值域：「会员等级」只有金卡/银卡 两个值
                 .contains("[取值: 金卡/银卡]")
-                // 近似唯一列不注入：3 行 3 个不同值，列出来等于把整列贴给模型
-                .doesNotContain("会员ID VARCHAR [取值")
-                .containsOnlyOnce("[取值:")
+                // 3 行的小表每行一个不同值也照常注入：小表分不清「会员ID」和「会员等级」，
+                // 用比例判会把 5 行 5 个退款原因这类真枚举一起误杀
+                .contains("会员ID VARCHAR [取值")
                 // 数值列不取值域：值域只对枚举/状态这类文本列有意义
                 .doesNotContain("[取值: 100.0");
         assertThat(state.getAllowedFilePaths()).containsExactly(abs);
@@ -199,5 +199,23 @@ class SchemaRetrieveNodeTest {
         assertThat(state.getDataSufficiency()).isEqualTo("insufficient");
         assertThat(state.getDataLimitations()).containsExactly("当前分类下没有可读的表格文件");
         verifyNoInteractions(llmClient);
+    }
+
+    @Test
+    @DisplayName("值域注入判据：小表每行一个值照常注入，大表的标识列跳过")
+    void domainPickingBoundaries() {
+        // 小表：5 行 5 个退款原因、3 行 3 个会员等级，都是正常枚举
+        assertThat(SchemaRetrieveNode.worthInjecting(5, 5)).isTrue();
+        assertThat(SchemaRetrieveNode.worthInjecting(3, 3)).isTrue();
+        // 大表每行一个值：SKU、会员ID，注入等于泄漏整列
+        assertThat(SchemaRetrieveNode.worthInjecting(20, 20)).isFalse();
+        assertThat(SchemaRetrieveNode.worthInjecting(20, 25)).isTrue();
+        // 基数上限 20：日期 19/30 仍注入，商品编码 25 不注入
+        assertThat(SchemaRetrieveNode.worthInjecting(19, 30)).isTrue();
+        assertThat(SchemaRetrieveNode.worthInjecting(21, 30)).isFalse();
+        assertThat(SchemaRetrieveNode.worthInjecting(25, 25)).isFalse();
+        // 全 NULL 或空表不注入
+        assertThat(SchemaRetrieveNode.worthInjecting(0, 30)).isFalse();
+        assertThat(SchemaRetrieveNode.worthInjecting(0, 0)).isFalse();
     }
 }

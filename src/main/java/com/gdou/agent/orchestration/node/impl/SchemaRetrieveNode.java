@@ -76,11 +76,23 @@ public class SchemaRetrieveNode implements Node {
     private static final int DOMAIN_MAX_VALUE_LEN = 24;
 
     /**
-     * 值域注入：基数 / 行数超过这个比例就当作「近似唯一列」（单号、姓名、地址、时间戳），跳过不注入。
-     * 这类列基数虽然可能不高，但每个值只对应一两行，列出来等于把整列贴给模型——
-     * 既帮不上 WHERE 的忙，又挤占 token，还会让模型误以为该列适合当分组维度。
+     * 某个文本列是否值得列取值。
+     *
+     * <p>两条判据，都不用比例：
+     * <ol>
+     *   <li>基数超过上限 -> 不是枚举，是维度（城市、商品名），列出来也选不准；</li>
+     *   <li>行数已达到上限、且每行一个不同值 -> 是标识列（单号、ID、SKU），注入等于泄漏整列。</li>
+     * </ol>
+     *
+     * <p>小表（行数少于上限）不做第二条判断：5 行 5 个退款原因、3 行 3 个会员等级都是正常枚举，
+     * 用「基数 ÷ 行数」判会把它们误杀，而比例在小表上本来就没有判别力。
      */
-    private static final double DOMAIN_UNIQUE_RATIO = 0.8;
+    static boolean worthInjecting(long cardinality, long rows) {
+        if (cardinality <= 0 || cardinality > DOMAIN_MAX_CARDINALITY) {
+            return false;
+        }
+        return !(rows >= DOMAIN_MAX_CARDINALITY && cardinality >= rows);
+    }
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -347,7 +359,7 @@ public class SchemaRetrieveNode implements Node {
         }
         String from = xlsxSource(abs, sheet);
         // 一条 SELECT 算完所有文本列的基数：COUNT(DISTINCT) 精确、且只需一次扫描。
-        // 首列多取一个 COUNT(*) 作为行数分母，判定「近似唯一列」时要用。
+        // 首列多取一个 COUNT(*) 作为行数，判定「标识列」时要用。
         // 不用 SUMMARIZE —— 它走 DuckDB JDBC 会报 "No row in context"（同一语句在 CLI/Python 正常），
         // 而且会顺带算 avg/std 这些用不上的统计量。
         String counts = "COUNT(*), " + textCols.stream()
@@ -378,12 +390,9 @@ public class SchemaRetrieveNode implements Node {
         List<String> picked = new ArrayList<>();
         for (int i = 0; i < textCols.size() && picked.size() < DOMAIN_MAX_COLUMNS; i++) {
             long n = cards.get(i + 1);
-            if (n <= 0 || n > DOMAIN_MAX_CARDINALITY) {
-                continue;
-            }
-            if (rows > 0 && n > rows * DOMAIN_UNIQUE_RATIO) {
-                // 近似唯一列：取值几乎一行一个，注入等于泄漏整列，且对筛选/分组毫无提示作用
-                log.debug("[schema] 列近似唯一，跳过值域注入：col={}, 基数={}, 行数={}",
+            if (!worthInjecting(n, rows)) {
+                // 超基数上限，或是每行一个值的标识列
+                log.debug("[schema] 列不注入值域：col={}, 基数={}, 行数={}",
                         textCols.get(i), n, rows);
                 continue;
             }
