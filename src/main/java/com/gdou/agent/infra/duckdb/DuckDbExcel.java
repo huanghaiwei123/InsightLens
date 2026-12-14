@@ -13,9 +13,13 @@ import java.util.Map;
 /**
  * DuckDB excel 扩展的加载。
  *
- * <p>为什么不只是 {@code LOAD excel}：DuckDB 对显式 LOAD 不会联网下载，扩展目录为空时
- * 直接报「not found」（已在 2.0.0.0 实测）。而 {@code read_xlsx} 全靠这个扩展，扩展缺失
- * 等于整个问数链路不可用。用户机器上又无法假设有网，所以按三级顺序兜底：
+ * <p>为什么不只是 {@code LOAD excel}：DuckDB 的自动安装只发生在「用到扩展函数时的隐式
+ * autoload」上（{@code autoinstall_known_extensions=true} 时去扩展仓库拉取），显式
+ * {@code LOAD} 不触发下载。2.0.0.0 实测：扩展目录为空时 {@code LOAD excel} 直接报
+ * 「not found. Extension "excel" is an existing extension. Install it first using
+ * "INSTALL excel"」，而同一目录下 {@code SELECT * FROM read_xlsx(...)} 会静默装好。
+ * 我们启动时是显式 LOAD，所以必须有本地文件或显式 INSTALL。而 {@code read_xlsx} 全靠这个
+ * 扩展，扩展缺失等于整个问数链路不可用。用户机器上又无法假设有网，所以按三级顺序兜底：
  *
  * <ol>
  *   <li>已经装过 -> 直接 LOAD；</li>
