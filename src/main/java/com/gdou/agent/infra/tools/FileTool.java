@@ -1,5 +1,6 @@
 package com.gdou.agent.infra.tools;
 
+import com.gdou.agent.infra.duckdb.DuckDbExcel;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
@@ -23,9 +24,14 @@ public class FileTool {
     @Autowired
     private JdbcTemplate jdbc;
 
+    /** 安装包内自带的 excel 扩展目录；开发态没有，为空即跳过 */
+    @Value("${insightlens.duckdb.ext:}")
+    private String duckDbExtDir;
+
     @PostConstruct
     private void init(){
-        jdbc.execute("LOAD excel");
+        // 单纯 LOAD 在扩展目录为空时不会联网下载，用户机器上会让启动直接失败
+        DuckDbExcel.ensureLoaded(jdbc, duckDbExtDir);
     }
 
     @Value("${agent.workspace}")

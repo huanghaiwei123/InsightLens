@@ -331,6 +331,22 @@ function spawnWarm(rt, timeoutMs) {
 }
 
 /**
+ * 安装包内置的 DuckDB excel 扩展。
+ * DuckDB 对 LOAD 不会联网下载，用户机器上没有这个文件时后端启动即失败（read_xlsx 全靠它），
+ * 所以打包时必须带上；后端拿到这个目录后会复制到 ~/.duckdb/extensions/<版本>/<平台>/。
+ * 开发态 resourcesPath 下没有，返回空数组，后端继续用本机已装的那份。
+ */
+function duckDbExtArgs() {
+  if (!app.isPackaged) return []
+  const dir = path.join(process.resourcesPath, 'duckdb-ext')
+  if (!fs.existsSync(path.join(dir, 'excel.duckdb_extension'))) {
+    appLog(`[backend] 警告：安装包内缺少 excel 扩展：${dir}`)
+    return []
+  }
+  return [`-Dinsightlens.duckdb.ext=${dir}`]
+}
+
+/**
  * 启动期 JVM 参数：只放「确定有用、且不影响功能正确性」的开关。
  * - -Xms/-Xmx 写死：免得每次启动按物理内存推算初始堆。
  * - 关 PerfData / JMX / banner：启动阶段没人看的几件事，顺手省掉。
@@ -346,6 +362,7 @@ function jvmArgs(port) {
     '-Dfile.encoding=UTF-8',
     `-Dinsightlens.home=${home()}`,
     `-Dserver.port=${port}`,
+    ...duckDbExtArgs(),
     '-Xms256m',
     '-Xmx1g',
     '-XX:-UsePerfData',

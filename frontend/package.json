@@ -18,7 +18,7 @@
     "test:update": "electron scripts/tests/settings-update.cjs",
     "preelectron": "node scripts/prepare-runtime.mjs",
     "electron": "electron .",
-    "predist": "node scripts/prepare-jre.mjs && node scripts/prepare-runtime.mjs && vite build",
+    "predist": "node scripts/prepare-duckdb-ext.mjs && node scripts/prepare-jre.mjs && node scripts/prepare-runtime.mjs && vite build",
     "dist": "node scripts/dist.mjs"
   },
   "dependencies": {
@@ -63,6 +63,10 @@
       {
         "from": "runtime",
         "to": "runtime"
+      },
+      {
+        "from": "duckdb-ext",
+        "to": "duckdb-ext"
       },
       {
         "from": "../target/classes",
